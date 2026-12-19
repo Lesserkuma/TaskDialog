@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="linear-gradient-1" x1="10" y1="8" x2="10" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2aa9e8"/>
+      <stop offset="0.499" stop-color="#1597e0"/>
+      <stop offset="0.5" stop-color="#ffce00"/>
+      <stop offset="1" stop-color="#ffb900"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-2" x1="64" y1="8" x2="64" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffdf00"/>
+      <stop offset="0.499" stop-color="#ffce00"/>
+      <stop offset="0.5" stop-color="#1597e0"/>
+      <stop offset="1" stop-color="#007bd6"/>
+    </linearGradient>
+  </defs>
+  <title>Shield.svg</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path d="M64 8 C44 8 44 22 12 22 C10.667 22 10 22.667 10 24 L10 52 C10 84 36 104 64 120 Z" fill="url(#linear-gradient-1)"/>
+    <path d="M64 8 C84 8 84 22 116 22 C117.333 22 118 22.667 118 24 L118 52 C118 84 92 104 64 120 Z" fill="url(#linear-gradient-2)"/>
+    <path d="M64 9.6 C44 9.6 44 24 12 24 L12 52 C12 82.8 36 102 64 118 C92 102 116 82.8 116 52 L116 24 C84 24 84 9.6 64 9.6 Z" fill="none" stroke="#000000" stroke-opacity="0.1" stroke-width="3.6"/>
+  </g>
+</svg>

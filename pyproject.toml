@@ -1,0 +1,42 @@
+[project]
+name = "TaskDialog"
+version = "0.1"
+description = "Customizable task dialogs for PySide6 on Windows, Linux and macOS"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "LGPL-3.0-only"
+license-files = ["LICENSE"]
+
+authors = [
+    { name = "Lesserkuma" }
+]
+
+dependencies = [
+    "PySide6-Essentials>=6.8"
+]
+
+classifiers = [
+    "Environment :: X11 Applications :: Qt",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Intended Audience :: Developers",
+    "Typing :: Typed"
+]
+
+[project.urls]
+Documentation = "https://lesserkuma.github.io/TaskDialog/"
+Source = "https://github.com/Lesserkuma/TaskDialog/"
+Tracker = "https://github.com/Lesserkuma/TaskDialog/issues"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["taskdialog", "taskdialog.*"]
+
+[tool.setuptools.package-data]
+taskdialog = ["py.typed", "res/*.svg"]
+
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"

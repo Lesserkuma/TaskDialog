@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="linear-gradient-1" x1="10.849" y1="8" x2="10.849" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffeb00"/>
+      <stop offset="1" stop-color="#ffc300"/>
+    </linearGradient>
+  </defs>
+  <title>ShieldWarningYellowBar.svg</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path d="M64 8 C40 8 48 24 12 24 C8 64 12 92 64 120 C116 92 120 64 116 24 C80 24 88 8 64 8" fill="url(#linear-gradient-1)"/>
+    <path d="M64 32 L64 72 M64 88 L64 88.004" fill="none" stroke="#000000" stroke-width="8" stroke-linecap="round"/>
+  </g>
+</svg>

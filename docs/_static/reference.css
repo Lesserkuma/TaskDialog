@@ -1,0 +1,32 @@
+article table.docutils {
+    width: 100%;
+    table-layout: fixed;
+}
+
+article table.docutils :is(th, td, code, span.pre) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+article table.docutils td {
+    vertical-align: top;
+}
+
+article table.docutils th:last-child {
+    width: 40%;
+}
+
+article td a[id] {
+    scroll-margin-top: 5rem;
+}
+
+article tr:has(:target) {
+    background: var(--color-background-secondary);
+}
+
+@media (max-width: 46rem) {
+    article table.docutils {
+        table-layout: auto;
+        min-width: 42rem;
+    }
+}

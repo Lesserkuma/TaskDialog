@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
+  <title>Lock.svg</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path d="M7 11 L7 7 C7 4.239 9.239 2 12 2 C14.761 2 17 4.239 17 7 L17 11" fill="none" stroke="#151515" stroke-width="2.5"/>
+    <path d="M6.5 9 L17.5 9 C19.5 9 20.5 10 20.5 12 L20.5 19 C20.5 21 19.5 22 17.5 22 L6.5 22 C4.5 22 3.5 21 3.5 19 L3.5 12 C3.5 10 4.5 9 6.5 9 Z M11 16 C10.216 15.547 9.834 14.625 10.068 13.75 C10.302 12.876 11.095 12.268 12 12.268 C12.905 12.268 13.698 12.876 13.932 13.75 C14.166 14.625 13.784 15.547 13 16 L13 18 C13 18.552 12.552 19 12 19 C11.448 19 11 18.552 11 18 Z" fill="#151515" fill-rule="evenodd"/>
+  </g>
+</svg>
