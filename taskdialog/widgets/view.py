@@ -286,7 +286,8 @@ class DialogView(QtWidgets.QWidget):
 		stroke = palette.mid().color()
 		if vista and light and not palette.isBrushSet(QtGui.QPalette.Active, QtGui.QPalette.Mid):
 			stroke = QtGui.QColor("#dfdfdf")
-		if abs(stroke.lightness() - background) < 17 or abs(stroke.lightness() - base) < 17:
+		stroke_level = stroke.lightness()
+		if abs(stroke_level - background) < 17 or abs(stroke_level - base) < 17:
 			level = max(0, min(base, background) - 17) if light else min(255, max(base, background) + 17)
 			stroke = QtGui.QColor.fromHsl(hue, saturation, level, alpha)
 		highlight = palette.base().color() if light else palette.window().color().lighter(130)
@@ -398,7 +399,8 @@ class DialogView(QtWidgets.QWidget):
 		previous = None
 		for layout in (self.banner.layout(), self.contentLayout, self.optionsLayout, self.leftLayout,
 			self.box.layout(), self.footerRow, self.footerLayout):
-			for widget in LayoutWidgets(layout):
+			widgets = self.buttonArea.OrderedButtons() if layout is self.box.layout() else LayoutWidgets(layout)
+			for widget in widgets:
 				if not widget.focusPolicy() & QtCore.Qt.TabFocus: continue
 				if previous: QtWidgets.QWidget.setTabOrder(previous, widget)
 				previous = widget

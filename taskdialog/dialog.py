@@ -1,13 +1,12 @@
-from itertools import chain
 from types import EllipsisType
 from weakref import proxy
 
 from PySide6 import QtCore, QtWidgets, QtGui
 
-from .fields import ControlId, FieldRef, TaskDialogField, BindField, CheckField, FieldText, SatisfiesRequirement
+from .fields import ControlId, FieldRef, TaskDialogField, BindField, CreateField, FieldText, RequiredFieldCheck, TableTabTarget
 from .icons import Icon, IconOverrides, TaskDialogStandardIcon, TaskDialogSvg
 from .config import (
-	ButtonRef, ControlKey, RadioRef, Role, TaskDialogButton, TaskDialogConfig, TaskDialogProgressBarState, TaskDialogRadioButton,
+	ButtonRef, CheckInterval, ControlKey, RadioRef, Role, TaskDialogButton, TaskDialogConfig, TaskDialogProgressBarState, TaskDialogRadioButton,
 	TaskDialogStandardButton as Standard,
 )
 from .widgets.commandlink import CommandLinkButton
@@ -20,6 +19,48 @@ from .widgets.text import TextBlock
 from .window import DialogWindow
 
 _CAPTIONS = {Standard.Ok: "OK", Standard.Yes: "&Yes", Standard.No: "&No", Standard.TryAgain: "Retry"}
+
+class AutoCloseTimer(QtCore.QTimer):
+	_INPUT_EVENTS = {
+		QtCore.QEvent.KeyPress, QtCore.QEvent.ShortcutOverride, QtCore.QEvent.InputMethod,
+		QtCore.QEvent.MouseButtonPress, QtCore.QEvent.TouchBegin, QtCore.QEvent.Wheel,
+	}
+
+	def eventFilter(self, watched, event):
+		if event.type() not in self._INPUT_EVENTS or not isinstance(watched, QtWidgets.QWidget): return False
+		dialog = self.parent()
+		if watched is dialog or dialog.isAncestorOf(watched): dialog._StopAutoClose()
+		return False
+
+class ShortcutTimer(QtCore.QTimer):
+	"""Watch for Esc before the focused editor consumes it."""
+
+	@staticmethod
+	def Click(dialog, button):
+		timer = getattr(button, "_tmrShortcut", None)
+		if timer is None:
+			timer = button._tmrShortcut = ShortcutTimer(button, singleShot=True)
+			timer.timeout.connect(timer.stop)
+			timer.timeout.connect(button.click)
+			button.clicked.connect(timer.stop)
+		timer.dialog = proxy(dialog)
+		button.setDown(True)
+		QtWidgets.QApplication.instance().installEventFilter(timer)
+		timer.start(100)
+
+	def stop(self):
+		super().stop()
+		QtWidgets.QApplication.instance().removeEventFilter(self)
+		self.parent().setDown(False)
+
+	def eventFilter(self, watched, event):
+		kind = event.type()
+		if kind in (QtCore.QEvent.Hide, QtCore.QEvent.EnabledChange) and watched is self.parent():
+			self.stop()
+		elif kind in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress) and event.key() == QtCore.Qt.Key_Escape:
+			if isinstance(watched, QtWidgets.QWidget) and (self.dialog == watched or self.dialog.isAncestorOf(watched)):
+				self.stop()
+		return False
 
 class TaskDialog(DialogWindow):
 	"""A configurable dialog with command links, input fields and expandable details."""
@@ -77,15 +118,15 @@ class TaskDialog(DialogWindow):
 		self._tmrElapsed = QtCore.QTimer(self, timerType=QtCore.Qt.PreciseTimer,
 			timeout=lambda: dialog.timerElapsed.emit(dialog._CLOCK.elapsed()))
 		self._tmrUpdate = QtCore.QTimer(self, timerType=QtCore.Qt.PreciseTimer, timeout=lambda: dialog._UpdateTimer(dialog._CLOCK.elapsed()))
-		self._tmrClose = QtCore.QTimer(self, singleShot=True, timerType=QtCore.Qt.PreciseTimer, timeout=self._AutoClose)
+		self._tmrClose = AutoCloseTimer(self, singleShot=True, timerType=QtCore.Qt.PreciseTimer, timeout=self._AutoClose)
 		Column(parent=self).setSizeConstraint(QtWidgets.QLayout.SetNoConstraint)
 
 		config = (config or TaskDialogConfig())._Prepare()
 		details = config.expandedWidget() if callable(config.expandedWidget) else config.expandedWidget
 
 		self._ConfigureWindow(config)
-		self.allowCancel = config.allowCancel
 		self._clicked: TaskDialogButton | Standard | None = None
+		self._keyboardFocus = None
 		self._SECONDS = self._PROGRESS_STEP = 0
 		self._COUNTDOWN_SUFFIX = ""
 		self._RADIOS, self._RADIO_IDS = {}, {}
@@ -106,11 +147,11 @@ class TaskDialog(DialogWindow):
 
 		view.group.buttonClicked.connect(lambda button: dialog.radioButtonClicked.emit(ControlKey(button.option)))
 		view.group.buttonToggled.connect(self._RadioButton_Toggled)
-		self._view.verification.toggled.connect(self.verificationChanged)
+		view.verification.toggled.connect(self.verificationChanged)
 		# Let applications show or hide related controls before fitting the window.
 		view.expander.toggled.connect(self.expandedChanged)
 		view.expander.toggled.connect(view.UpdateSections)
-		self._view.bar.installEventFilter(self)
+		view.bar.installEventFilter(self)
 		if details is not None: self._WatchInput(details)
 
 		self.layout().addWidget(view)
@@ -231,7 +272,8 @@ class TaskDialog(DialogWindow):
 		self._RADIOS[option] = radio
 		if option.id is not None: self._RADIO_IDS[option.id] = option
 		default = self.config.defaultRadioButton
-		selected = len(self._RADIOS) == 1 if default is ... else default is not None and default in (option, option.id)
+		if default is ...: selected = option.enabled and self._view.group.checkedButton() is None
+		else: selected = default is not None and default in (option, option.id)
 		radio.setChecked(selected)
 		if self._view.ready: self._view.UpdateSections()
 		return radio
@@ -244,8 +286,7 @@ class TaskDialog(DialogWindow):
 		"""Add a TaskDialogField and return its input widget."""
 		key = ControlKey(field)
 		if self._view.ready and self.field(key) is not None: raise ValueError(f"Duplicate field ID {field.id}")
-		widget = field.widget if isinstance(field.widget, QtWidgets.QWidget) else field.widget()
-		CheckField(field.id, widget, field.valueMode, field.required)
+		widget = CreateField(field)
 		self._view.AddField(field, widget)
 		self._FIELDS[field] = widget
 		if field.id is not None: self._FIELD_IDS[field.id] = field
@@ -255,13 +296,11 @@ class TaskDialog(DialogWindow):
 			if field.required: dialog.refreshValidation()
 			dialog.fieldChanged.emit(key, read())
 
-		read = self._FIELD_READERS[field] = BindField(widget, field.valueMode, changed)
+		read = BindField(widget, field.valueMode, changed)
+		self._FIELD_READERS[field] = read
 		self._WatchInput(widget)
 		if field.required:
-			self._REQUIRED_FIELDS[widget] = lambda: SatisfiesRequirement(widget, field.valueMode, read)
-			if isinstance(widget, (QtWidgets.QLineEdit, QtWidgets.QComboBox)):
-				validator = widget.validator()
-				if validator: validator.changed.connect(self.refreshValidation)
+			self._REQUIRED_FIELDS[widget] = RequiredFieldCheck(widget, field.valueMode, read, dialog)
 			if self._view.ready: self.refreshValidation()
 		if self._view.ready: self._view.UpdateSections()
 		return widget
@@ -281,7 +320,7 @@ class TaskDialog(DialogWindow):
 
 	@QtCore.Slot()
 	def refreshValidation(self) -> None:
-		"""Recheck all required fields and update which submit buttons are enabled."""
+		"""Recheck all required fields and update which submit buttons are enabled. **Note** — Call ``refreshValidation()`` after adding, replacing or removing a validator with ``setValidator()`` on a required field. Qt emits no signal for this change."""
 		if not self._REQUIRED_FIELDS: return
 		valid = all(check() for check in self._REQUIRED_FIELDS.values())
 		for action in self._BUTTONS.values():
@@ -348,6 +387,7 @@ class TaskDialog(DialogWindow):
 		return widget
 
 	def _ButtonsChanged(self):
+		self._UpdateCloseButton()
 		self.refreshValidation()
 		self._buttonArea.AlignButtons()
 		self.setDefaultButton(self.config.defaultButton)
@@ -366,8 +406,26 @@ class TaskDialog(DialogWindow):
 		"""Call from buttonClicked to clear the current click and keep the dialog open."""
 		self._clicked = None
 
+	def _IncompleteInput(self, editor):
+		if isinstance(editor, QtWidgets.QComboBox): editor = editor.lineEdit()
+		if not editor or editor.property("acceptableInput") is not False: return False
+		return any(field is editor or field.isAncestorOf(editor) for field in self._REQUIRED_FIELDS)
+
+	def _CommitFieldEdit(self):
+		# A programmatic click skips the focus change that commits pending edits.
+		focused = self.focusWidget()
+		if self._IncompleteInput(focused): return False
+		if focused and any(field is focused or field.isAncestorOf(focused) for field in self._FIELDS.values()):
+			self.setFocus()
+		return True
+
 	def _Button_Clicked(self, key, action):
-		if action and self._BUTTONS.get(key) is not action: return
+		if action and (self._BUTTONS.get(key) is not action or not action.button.isVisibleTo(self)): return
+		if action and action.submit:
+			if not self._CommitFieldEdit(): return
+			if not self.isVisible() or self._BUTTONS.get(key) is not action: return
+			self.refreshValidation()
+			if action.blocked or not action.button.isEnabled() or not action.button.isVisibleTo(self): return
 		self._clicked = key
 		if action and action.help:
 			self.helpRequested.emit()
@@ -392,20 +450,46 @@ class TaskDialog(DialogWindow):
 			action.originalIcon = None
 		action.UpdateIcon(self)
 
+	@property
+	def allowCancel(self) -> bool:
+		return self.config.allowCancel
+
+	@allowCancel.setter
+	def allowCancel(self, enabled: bool) -> None:
+		self.config.allowCancel = enabled
+		self._UpdateCloseButton()
+
+	def _CanClose(self):
+		cancel = self.button(self.cancelButton())
+		if cancel is None: return self.allowCancel
+		return cancel.isEnabled() and not cancel.isHidden()
+
+	def _UpdateCloseButton(self):
+		if not self.isWindow(): return
+		enabled = self._CanClose()
+		flag = QtCore.Qt.WindowCloseButtonHint
+		flags = self.windowFlags()
+		if bool(flags & flag) == enabled: return
+		# setWindowFlag() can reapply the style sheet and toggle the Cancel button again.
+		self.overrideWindowFlags(flags | flag if enabled else flags & ~flag)
+		window = self.windowHandle()
+		if window: window.setFlag(flag, enabled)
+
 	def cancelButton(self) -> ButtonRef | None:
 		"""Get the configured cancel button, or the standard Cancel button if present."""
 		if self.config.cancelButton is not None: return self._buttonArea.Resolve(self.config.cancelButton)
-		standard = self._BUTTONS.get(Standard.Cancel)
-		return Standard.Cancel if standard and standard.standard else None
+		return Standard.Cancel if Standard.Cancel in self._BUTTONS else None
 
 	def setCancelButton(self, button: ButtonRef | None) -> None:
 		"""Set the button for Esc and window close. None restores the standard Cancel fallback."""
 		cancel = self._buttonArea.Resolve(button)
 		if button is not None and cancel not in self._BUTTONS: raise ValueError(f"Unknown button {button}")
 		self.config.cancelButton = button
+		self._UpdateCloseButton()
 		for key, action in self._BUTTONS.items():
-			action.cancel = key == cancel or (action.standard and key == Standard.Cancel)
+			action.cancel = key == cancel or action.standard == Standard.Cancel
 		self.refreshValidation()
+		if self.config.defaultButton is None: self.setDefaultButton(None)
 
 	def defaultButton(self) -> ButtonRef | None:
 		"""Return the configured default or None for automatic selection."""
@@ -422,16 +506,28 @@ class TaskDialog(DialogWindow):
 			self._SetCountdown(self.config.autoCloseSeconds - self._SECONDS)
 		for key, action in self._BUTTONS.items():
 			widget = action.button
-			widget.setAutoDefault(button is None and not isinstance(widget, CommandLinkButton))
+			widget.setAutoDefault(button is None and action.role != Role.DestructiveRole and not isinstance(widget, CommandLinkButton))
 			widget.setDefault(key == default)
-		if button is None and self.isVisible() and self.isWindow():
-			# Match Qt's initial default even when the platform places Cancel first.
-			box = self._view.box
-			accept = (widget for widget in box.buttons() if box.buttonRole(widget) == Role.AcceptRole)
-			for widget in chain(accept, LayoutWidgets(box.layout())):
-				if not widget.testAttribute(QtCore.Qt.WA_ForceDisabled):
-					widget.setDefault(True)
-					break
+		if self.isVisible() and self.isWindow(): self._UpdateDefaultButton()
+
+	def _UpdateDefaultButton(self):
+		def priority(action):
+			if action.cancel: return 3
+			if action.role is None: return 1
+			if action.submit: return 0
+			return 2
+
+		button = self.button(self.config.defaultButton)
+		if button is None:
+			candidates = (a for a in self._BUTTONS.values() if a.button.autoDefault()
+				and not a.button.isHidden() and not a.button.testAttribute(QtCore.Qt.WA_ForceDisabled))
+			default = min(candidates, key=priority, default=None)
+			if default is None: return
+			button = default.button
+			button.setDefault(True)
+		focused = self.focusWidget()
+		if button.isEnabled() and button.isVisibleTo(self) and any(a.button is focused for a in self._BUTTONS.values()):
+			button.setFocus()
 
 	def _InitializeDisplay(self):
 		self.dialogConstructed.emit()
@@ -449,6 +545,7 @@ class TaskDialog(DialogWindow):
 		if target and target.isEnabled(): target.setFocus()
 		elif not self.focusWidget() or not self.focusWidget().isVisible():
 			self.focusNextChild()
+		if target is None: self._UpdateDefaultButton()
 		if isinstance(self.focusWidget(), TextBlock):
 			default = next((b for b in self._view.box.buttons() if b.isDefault() and b.isEnabled()), self)
 			default.setFocus()
@@ -460,15 +557,20 @@ class TaskDialog(DialogWindow):
 
 	def closeEvent(self, event) -> None:
 		"""Try the cancel button or apply allowCancel when no cancel button is available."""
+		if not self._CanClose():
+			event.ignore()
+			return
 		cancel = self.button(self.cancelButton())
 		if cancel: cancel.click()
-		elif self.allowCancel: self._Button_Clicked(Standard.Cancel, None)
+		else: self._Button_Clicked(Standard.Cancel, None)
 		event.setAccepted(not self.isVisible())
 
 	def _WatchInput(self, root):
-		editors = (QtWidgets.QAbstractSpinBox, QtWidgets.QComboBox, QtWidgets.QLineEdit, QtWidgets.QTextEdit, QtWidgets.QPlainTextEdit)
+		editors = (QtWidgets.QAbstractSpinBox, QtWidgets.QComboBox, QtWidgets.QLineEdit,
+			QtWidgets.QTextEdit, QtWidgets.QPlainTextEdit, QtWidgets.QAbstractItemView)
 		for widget in (root, *root.findChildren(QtWidgets.QWidget)):
 			if widget is root or isinstance(widget, editors): widget.installEventFilter(self)
+			if isinstance(widget, QtWidgets.QAbstractItemView): widget.viewport().installEventFilter(self)
 
 	def copy(self) -> None:
 		"""Copy selected text first, then fall back to copyText or the standard text report."""
@@ -497,8 +599,13 @@ class TaskDialog(DialogWindow):
 		content = []
 		if not self.config.contentOrder and view.text.isVisibleTo(self): content.append(view.text.toPlainText())
 		for widget in LayoutWidgets(view.optionsLayout):
-			if widget is view.heading or widget is view.details or isinstance(widget, Choice): continue
-			if widget.isVisibleTo(self):
+			if widget is view.heading or widget is view.details or not widget.isVisibleTo(self): continue
+			if isinstance(widget, Choice):
+				content.append(("(x) " if widget.isChecked() else "( ) ") + caption(widget))
+			elif isinstance(widget, CommandLinkButton):
+				content.append(f"[{caption(widget)}]")
+				if widget.accessibleDescription(): content.append(widget.accessibleDescription())
+			else:
 				text = FieldText(widget)
 				if text: content.append(text)
 		if content: parts.append("[Content]\n" + "\n".join(content))
@@ -514,14 +621,11 @@ class TaskDialog(DialogWindow):
 			check = "[X]" if self._view.verification.isChecked() else "[ ]"
 			controls.append(check + " " + caption(self._view.verification))
 
-		buttons = list(view.commandLinks)
-		for action in self._BUTTONS.values():
-			if not action.standard and not isinstance(action.button, CommandLinkButton):
-				buttons.append(action.button)
+		buttons = [action.button for action in self._BUTTONS.values()
+			if not action.standard and not isinstance(action.button, CommandLinkButton)]
 		for id in (Standard.Ok, Standard.Yes, Standard.No, Standard.Abort, Standard.Retry, Standard.Cancel,
 			Standard.Ignore, Standard.TryAgain, Standard.Continue, Standard.Close, Standard.Help):
-			action = self._BUTTONS.get(id)
-			if action and action.standard: buttons.append(action.button)
+			if id in self._BUTTONS: buttons.append(self._BUTTONS[id].button)
 		labels = [f"[{caption(button)}]" for button in buttons if button.isVisibleTo(self)]
 		if labels: controls.append(" ".join(labels))
 		if controls: parts.append("  ".join(controls))
@@ -529,6 +633,15 @@ class TaskDialog(DialogWindow):
 		if view.footer and view.footer.isVisibleTo(self): parts.append("[Footer]\n" + view.footer.toPlainText())
 		if details and self.config.expandInFooter: parts.append("[Expanded Information]\n" + details)
 		return "\n\n".join(parts)
+
+	def focusNextPrevChild(self, forward):
+		"""Track keyboard navigation when moving focus between controls."""
+		# Qt also moves focus when the current control is disabled or hidden.
+		previous = self.focusWidget()
+		navigating = previous and previous.isVisible() and previous.isEnabled()
+		moved = super().focusNextPrevChild(forward)
+		self._keyboardFocus = self.focusWidget() if moved and navigating else None
+		return moved
 
 	def keyPressEvent(self, event) -> None:
 		"""Handle shortcuts, F1, Esc and Enter when the focused widget leaves them unhandled."""
@@ -540,18 +653,29 @@ class TaskDialog(DialogWindow):
 		elif enter and (focused is self._view.expander or
 			isinstance(focused, QtWidgets.QToolButton) and self._view.actionArea.isAncestorOf(focused)):
 			focused.click()
+		elif enter and isinstance(focused, QtWidgets.QPushButton):
+			if focused is not self._keyboardFocus and not focused.isDefault():
+				if any(a.button is focused and a.role == Role.DestructiveRole for a in self._BUTTONS.values()): return
+			focused.click()
 		elif enter and self.config.defaultButton is not None:
-			button = focused if isinstance(focused, QtWidgets.QPushButton) else self.button(self.config.defaultButton)
+			button = self.button(self.config.defaultButton)
 			if button.isVisibleTo(self): button.click()
-		else:
-			# Only handle keys that the focused widget did not consume.
-			if event.modifiers() in (QtCore.Qt.NoModifier, QtCore.Qt.ShiftModifier) and event.text().isprintable():
-				shortcut = QtGui.QKeySequence(QtCore.Qt.AltModifier.value | key)
-				for button in self._view.findChildren(QtWidgets.QAbstractButton):
-					if button.shortcut() == shortcut and button.isEnabled() and button.isVisibleTo(self):
-						button.animateClick()
-						return
-			super().keyPressEvent(event)
+		elif event.modifiers() in (QtCore.Qt.NoModifier, QtCore.Qt.ShiftModifier) and event.text().isprintable():
+			if focused and focused is not self and not isinstance(focused, QtWidgets.QAbstractButton):
+				return super().keyPressEvent(event)
+			shortcut = QtGui.QKeySequence(QtCore.Qt.AltModifier.value | key)
+			matches = self._WatchShortcutButtons(shortcut)
+			if not matches: return super().keyPressEvent(event)
+			if len(matches) == 1: return ShortcutTimer.Click(self, matches[0])
+			index = matches.index(focused) + 1 if focused in matches else 0
+			matches[index % len(matches)].setFocus(QtCore.Qt.ShortcutFocusReason)
+		else: super().keyPressEvent(event)
+
+	def _WatchShortcutButtons(self, shortcut):
+		matches = [b for b in self._view.findChildren(QtWidgets.QAbstractButton)
+			if b.shortcut() == shortcut and b.isEnabled() and b.isVisibleTo(self)]
+		for button in matches: button.installEventFilter(self)
+		return matches
 
 	def timerInterval(self) -> int:
 		"""Get the interval between timer notifications in milliseconds."""
@@ -559,8 +683,7 @@ class TaskDialog(DialogWindow):
 
 	def setTimerInterval(self, milliseconds: int) -> None:
 		"""Change the interval without resetting elapsed time. Zero disables notifications."""
-		if not 0 <= milliseconds <= 2147483647:
-			raise ValueError("Timer interval is outside the supported range.")
+		CheckInterval(milliseconds)
 		self.config.timerInterval = milliseconds
 		self._SetTimer(self._tmrElapsed, milliseconds)
 
@@ -570,7 +693,7 @@ class TaskDialog(DialogWindow):
 
 	@QtCore.Slot()
 	def resetTimer(self) -> None:
-		"""Restart elapsed time, the automatic close countdown and any animated progress."""
+		"""Restart elapsed time, animated progress and automatic closing, even after user interaction stopped the countdown."""
 		config = self.config
 		self._CLOCK.start()
 		countdown = config.showCountdown and config.autoCloseSeconds > 0
@@ -579,6 +702,9 @@ class TaskDialog(DialogWindow):
 		self._SetTimer(self._tmrUpdate, refresh)
 		self._SetTimer(self._tmrElapsed, config.timerInterval)
 		self._SetTimer(self._tmrClose, config.autoCloseSeconds * 1000)
+		# Editors created on demand (e.g. table cells) also receive input.
+		if self._tmrClose.isActive() and config.cancelAutoCloseOnInteraction:
+			QtWidgets.QApplication.instance().installEventFilter(self._tmrClose)
 		self._UpdateTimer(0)
 
 	def _DisplayText(self):
@@ -624,20 +750,30 @@ class TaskDialog(DialogWindow):
 		else:
 			self._COUNTDOWN_SUFFIX = ""
 
+	def _StopAutoClose(self):
+		self._tmrClose.stop()
+		QtWidgets.QApplication.instance().removeEventFilter(self._tmrClose)
+		if self._COUNTDOWN_SUFFIX: self._SetCountdown(0)
+		if not self.config.dynamicText and not self.config.animateProgress: self._tmrUpdate.stop()
+
 	def _AutoClose(self):
-		if self.config.showCountdown:
-			self._SetCountdown(0)
-			if not self.config.dynamicText and not self.config.animateProgress: self._tmrUpdate.stop()
-		button = self.button(self.config.defaultButton)
-		if button and button.isVisibleTo(self) and button.isEnabled():
-			button.click()
+		self._StopAutoClose()
+		action = self._BUTTONS.get(self.defaultButton())
+		if action and action.submit:
+			if not self._CommitFieldEdit(): return self.reject()
+			if not self.isVisible() or self._tmrClose.isActive(): return
+			if self._BUTTONS.get(self.defaultButton()) is not action: return
+		if action and action.button.isVisibleTo(self) and action.button.isEnabled():
+			action.button.click()
 		else:
 			self.reject()
 
 	def event(self, event) -> bool:
 		"""Handle display initialization, timer cleanup and changes to the window or style."""
 		kind = event.type()
-		if kind == QtCore.QEvent.UpdateRequest and self.isVisible():
+		if kind == QtCore.QEvent.ShortcutOverride and event.modifiers() == QtCore.Qt.AltModifier:
+			self._WatchShortcutButtons(QtGui.QKeySequence(event.keyCombination()))
+		elif kind == QtCore.QEvent.UpdateRequest and self.isVisible():
 			# Qt queues the scrollbar hide even when the new layout already fits.
 			area = self._view.scrollOptions
 			bar = area.verticalScrollBar()
@@ -645,8 +781,9 @@ class TaskDialog(DialogWindow):
 				QtWidgets.QApplication.sendPostedEvents(area, QtCore.QEvent.MetaCall)
 		handled = super().event(event)
 		if kind == QtCore.QEvent.Hide and not event.spontaneous():
-			for timer in (self._tmrElapsed, self._tmrUpdate, self._tmrClose): timer.stop()
-			if self._COUNTDOWN_SUFFIX: self._SetCountdown(0)
+			self._tmrElapsed.stop()
+			self._tmrUpdate.stop()
+			self._StopAutoClose()
 		elif kind == QtCore.QEvent.Show and not event.spontaneous():
 			self.setResult(QtWidgets.QDialog.Rejected)
 			self._clicked = None
@@ -682,35 +819,50 @@ class TaskDialog(DialogWindow):
 	def eventFilter(self, watched, event) -> bool:
 		"""Handle child widget events such as copying, table navigation and layout changes."""
 		kind = event.type()
-		if kind == QtCore.QEvent.KeyPress:
-			if (isinstance(watched, QtWidgets.QTableWidget) and watched.tabKeyNavigation()
-				and event.key() in (QtCore.Qt.Key_Tab, QtCore.Qt.Key_Backtab)):
+		if kind == QtCore.QEvent.FocusIn and event.reason() == QtCore.Qt.ShortcutFocusReason:
+			self._keyboardFocus = watched
+		elif kind == QtCore.QEvent.FocusOut and watched is self._keyboardFocus:
+			self._keyboardFocus = None
+		visibility_changed = kind in (QtCore.QEvent.ShowToParent, QtCore.QEvent.HideToParent)
+		update_default = kind == QtCore.QEvent.FocusIn
+		if visibility_changed or kind == QtCore.QEvent.EnabledChange:
+			if isinstance(watched, QtWidgets.QPushButton):
+				if watched is self.button(self.cancelButton()): self._UpdateCloseButton()
+				blocked = kind == QtCore.QEvent.EnabledChange and any(
+					action.button is watched and action.blocked for action in self._BUTTONS.values())
+				update_default = not blocked and watched.parentWidget() is self._view.box
+				if blocked and watched.isEnabled(): self.refreshValidation()
+			if watched in self._REQUIRED_FIELDS: self.refreshValidation()
+
+		if update_default and self.config.defaultButton is None and self.isVisible() and self.isWindow():
+			if not isinstance(self.focusWidget(), QtWidgets.QPushButton): self._UpdateDefaultButton()
+
+		if kind == QtCore.QEvent.ChildPolished and isinstance(watched.parentWidget(), QtWidgets.QAbstractItemView):
+			# Watch new cell editors before the delegate handles Tab.
+			event.child().installEventFilter(self)
+		elif kind == QtCore.QEvent.Shortcut and isinstance(watched, QtWidgets.QAbstractButton) and not event.isAmbiguous():
+			ShortcutTimer.Click(self, watched)
+			return True
+		elif kind == QtCore.QEvent.KeyPress:
+			if (event.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter)
+				and isinstance(watched, QtWidgets.QAbstractSpinBox) and self._IncompleteInput(watched)): return True
+			if event.key() in (QtCore.Qt.Key_Tab, QtCore.Qt.Key_Backtab):
 				back = event.key() == QtCore.Qt.Key_Backtab or bool(event.modifiers() & QtCore.Qt.ShiftModifier)
-				# Leave the table when Qt would wrap to the opposite end of the visible cells.
-				step = watched.CursorAction.MovePrevious if back else watched.CursorAction.MoveNext
-				target = watched.moveCursor(step, event.modifiers())
-
-				def position(index):
-					return watched.visualRow(index.row()), watched.visualColumn(index.column())
-
-				current = position(watched.currentIndex())
-				following = position(target)
-				if not target.isValid() or (following >= current if back else following <= current):
-					return self.focusNextPrevChild(not back)
+				target = TableTabTarget(watched, back)
+				if target:
+					target.setFocus(QtCore.Qt.BacktabFocusReason if back else QtCore.Qt.TabFocusReason)
+					self._keyboardFocus = self.focusWidget()
+					return True
 			if event.matches(QtGui.QKeySequence.Copy) and self.isAncestorOf(watched):
 				self.copy()
 				return True
-		elif kind in (QtCore.QEvent.ShowToParent, QtCore.QEvent.HideToParent):
+		elif visibility_changed:
 			view = self._view
 			if view.ready and watched is not view.details and (view.mainArea.isAncestorOf(watched) or watched.parentWidget() is view.box):
 				if watched.parentWidget() is view.scrollOptions.widget():
 					if kind == QtCore.QEvent.HideToParent: view.optionsLayout.activate()
 					view.FitContent(kind == QtCore.QEvent.ShowToParent)
 				QtCore.QMetaObject.invokeMethod(view, "UpdateSections", QtCore.Qt.QueuedConnection)
-			if watched in self._REQUIRED_FIELDS: self.refreshValidation()
-		elif kind == QtCore.QEvent.EnabledChange:
-			blocked = watched.isEnabled() and any(a.blocked and a.button is watched for a in self._BUTTONS.values())
-			if blocked or watched in self._REQUIRED_FIELDS: self.refreshValidation()
 		elif (kind == QtCore.QEvent.Paint and isinstance(watched, QtWidgets.QPushButton)
 			and not isinstance(watched, CommandLinkButton) and watched.text() and not watched.icon().isNull()):
 			# Add a thin space only for painting, preserving the label and its mnemonic.

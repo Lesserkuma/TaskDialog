@@ -142,10 +142,6 @@ class CommandLinkButton(QtWidgets.QPushButton):
 		super().changeEvent(event)
 		if hasattr(self, "_SHOW_ARROW") and event.type() in STYLE_EVENTS: self._Refresh()
 
-	def keyPressEvent(self, event):
-		if event.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter): self.click()
-		else: super().keyPressEvent(event)
-
 	def paintEvent(self, event):
 		painter = QtWidgets.QStylePainter(self)
 		painter.setRenderHint(QtWidgets.QStylePainter.Antialiasing)

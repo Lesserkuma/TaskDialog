@@ -61,16 +61,16 @@ class ProgressBar(QtWidgets.QProgressBar):
 		self.update()
 		self.valueChanged.emit(value)
 
-	def _Fraction(self):
-		span = self._maximum - self._minimum
-		if not span or self._value < self._minimum: return 0
-		return (self._value - self._minimum) / span
+	def _ScaledValue(self, scale):
+		if self._value < self._minimum: return 0
+		if self._value == self._maximum: return scale
+		return (self._value - self._minimum) * scale / (self._maximum - self._minimum)
 
 	def text(self) -> str:
 		"""Format the value, range and percentage using the progress bar format."""
 		if self._value < self._minimum: return ""
 		span = self._maximum - self._minimum
-		percent = int((self._value - self._minimum) * 100 / span) if span else 100
+		percent = int(self._ScaledValue(100))
 		text = self.format().replace("%p", str(percent))
 		return text.replace("%v", str(self._value).removesuffix(".0")).replace("%m", str(span).removesuffix(".0"))
 
@@ -79,7 +79,7 @@ class ProgressBar(QtWidgets.QProgressBar):
 		# Qt styles accept only integer progress values.
 		option.minimum = 0
 		option.maximum = 1_000_000
-		option.progress = round(self._Fraction() * option.maximum)
+		option.progress = round(self._ScaledValue(option.maximum))
 
 	def setState(self, state: State) -> None:
 		"""Change the display state and emit stateChanged if it changed."""
@@ -141,7 +141,7 @@ class ProgressBar(QtWidgets.QProgressBar):
 			if not vista and self._STATE == State.MarqueePaused and not self._POSITION:
 				offset = (area.width() - width) / 2
 		else:
-			width = area.width() * self._Fraction()
+			width = self._ScaledValue(area.width())
 			offset = 0
 		if self.isRightToLeft() != self.invertedAppearance(): offset = area.width() - width - offset
 		filled = QtCore.QRectF(area.x() + offset, area.y(), width, area.height()).intersected(area)

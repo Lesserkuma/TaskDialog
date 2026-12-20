@@ -2,7 +2,7 @@ from collections.abc import Callable
 from types import EllipsisType
 from dataclasses import KW_ONLY, dataclass, field, replace
 from enum import Enum, IntFlag, auto
-from math import isfinite
+from math import inf
 from typing import TYPE_CHECKING, Literal
 
 from PySide6 import QtCore, QtWidgets
@@ -41,8 +41,8 @@ class TaskDialogButton:
 	_: KW_ONLY
 	#: Optional ID unique across custom buttons, command links and standard buttons.
 	id: ControlId | None = None
-	#: Controls placement and result. RejectRole and NoRole reject. HelpRole keeps the dialog open.
-	role: Role = Role.AcceptRole
+	#: None keeps custom buttons in order without a role icon. RejectRole and NoRole reject. HelpRole keeps the dialog open.
+	role: Role | None = None
 	#: Icon beside the label. On a command link, it replaces the arrow.
 	icon: Icon = None
 	#: Whether the button is initially enabled. Required fields can also prevent submission.
@@ -55,6 +55,11 @@ class TaskDialogButton:
 	arrow: bool = True
 	#: Display the command link’s description in italics.
 	descriptionItalic: bool = False
+
+	def __setattr__(self, name, value):
+		if name == "id" and value == TaskDialogStandardButton.Cancel:
+			raise ValueError(f"Button ID {value} is reserved for Cancel.")
+		super().__setattr__(name, value)
 
 class TaskDialogProgressBarState(Enum):
 	"""Display modes for the progress bar."""
@@ -88,6 +93,10 @@ ContentItem = (
 	| tuple[Literal["space"], int]
 	| tuple[Literal["text"], str]
 )
+
+def CheckInterval(milliseconds):
+	if not 0 <= milliseconds <= 2_147_483_647:
+		raise ValueError("Timer interval is outside the supported range.")
 
 def ControlKey(control):
 	return control.id if control.id is not None else control
@@ -135,7 +144,7 @@ class TaskDialogConfig:
 
 	#: Mutually exclusive choices with optional IDs.
 	radioButtons: list[TaskDialogRadioButton] = field(default_factory=list)
-	#: Omit to select the first option, pass an option or ID to select it, or None for no selection.
+	#: Omit to select the first enabled option, pass an option or ID to select it, or None for no selection.
 	defaultRadioButton: RadioRef | None | EllipsisType = ...
 	#: Input widgets and their initial settings. Read their values with fieldValues().
 	fields: list[TaskDialogField] = field(default_factory=list)
@@ -196,13 +205,17 @@ class TaskDialogConfig:
 	timerInterval: int = 0
 	#: Click the default button after this many seconds or reject if unavailable. Zero disables the timeout.
 	autoCloseSeconds: int = 0
+	#: Stop automatic closing and clear the countdown on the first key press, click or scroll in the dialog.
+	#: Mouse movement, focus changes and programmatic updates leave the timer running.
+	#: Set this to False if the timeout is the only way to close the dialog.
+	cancelAutoCloseOnInteraction: bool = True
 	#: Show the remaining seconds on the explicit default button or link during automatic closing.
 	showCountdown: bool = False
 
 	#: Minimum window width in pixels.
 	minimumWidth: int = 0
 	#: Maximum window width in pixels.
-	maximumWidth: int = 16777215
+	maximumWidth: int = 16_777_215
 	#: Preferred width in dialog units. A nonzero value overrides widthFactor and sizeToContent.
 	dialogUnits: int = 0
 	#: Adjust the width to fit the content and window title.
@@ -244,7 +257,7 @@ class TaskDialogConfig:
 			if isinstance(item, tuple) and len(item) == 2:
 				kind, value = item
 				if kind == "text" and isinstance(value, str): continue
-				if kind == "space" and isinstance(value, int) and 0 <= value <= 16777215: continue
+				if kind == "space" and isinstance(value, int) and 0 <= value <= 16_777_215: continue
 			if item not in available: raise ValueError(f"Unknown content item: {item!r}")
 			if item in seen: raise ValueError(f"Duplicate content item: {item!r}")
 			seen.add(item)
@@ -252,34 +265,35 @@ class TaskDialogConfig:
 
 	def _Prepare(self):
 		"""Validate once and keep runtime changes local to this dialog."""
-		if self.maximumWidth <= 0 or not 0 <= self.minimumWidth <= self.maximumWidth <= 16777215:
+		if self.maximumWidth <= 0 or not 0 <= self.minimumWidth <= self.maximumWidth <= 16_777_215:
 			raise ValueError("Check the minimum and maximum widths.")
-		if not isfinite(self.widthFactor) or self.widthFactor <= 0:
+		if not 0 < self.widthFactor < inf:
 			raise ValueError("Width factor must be finite and positive.")
-		if not 0 <= self.expandedMaximumHeight <= 16777215:
+		if not 0 <= self.expandedMaximumHeight <= 16_777_215:
 			raise ValueError("Check the maximum detail height.")
-		if not isfinite(self.progressMinimum) or not isfinite(self.progressMaximum) or not self.progressMinimum <= self.progressValue <= self.progressMaximum:
+		if not -inf < self.progressMinimum <= self.progressValue <= self.progressMaximum < inf:
 			raise ValueError("The progress value is outside the specified range.")
 		for interval in (self.timerInterval, self.marqueeInterval, self.autoCloseSeconds * 1000):
-			if not 0 <= interval <= 2147483647:
-				raise ValueError("Timer interval is outside the supported range.")
+			CheckInterval(interval)
 
-		def references(controls):
-			return list(controls) + [item.id for item in controls if item.id is not None]
+		def references(kind, controls, standard=()):
+			keys = [*standard, *controls]
+			keys.extend(item.id for item in controls if item.id is not None)
+			unique = set(keys)
+			if len(unique) != len(keys): raise ValueError(f"Duplicate {kind} ID")
+			return unique
 
-		buttons = references(self.buttons + self.commandLinks)
 		common = self._effectiveStandardButtons
-		buttons.extend(button for button in TaskDialogStandardButton if button & common)
+		standard = [button for button in TaskDialogStandardButton if button & common]
+		buttons = references("button", self.buttons + self.commandLinks, standard)
+		radios = references("radio button", self.radioButtons)
+		references("field", self.fields)
+
+		for name, key in (("default", self.defaultButton), ("cancel", self.cancelButton)):
+			if key is not None and key not in buttons: raise ValueError(f"Unknown {name} button {key}")
 		for key in self.elevationButtons:
 			if key not in buttons: raise ValueError(f"Unknown elevation button {key}")
-		if self.cancelButton is not None and self.cancelButton not in buttons:
-			raise ValueError(f"Unknown cancel button {self.cancelButton}")
-		for kind, ids, default in (
-			("button", buttons, self.defaultButton),
-			("radio button", references(self.radioButtons), None if self.defaultRadioButton is ... else self.defaultRadioButton),
-			("field", references(self.fields), None),
-		):
-			if len(set(ids)) != len(ids): raise ValueError(f"Duplicate {kind} ID")
-			if default is not None and default not in ids: raise ValueError(f"Unknown default {kind}")
+		if self.defaultRadioButton not in (None, ...) and self.defaultRadioButton not in radios:
+			raise ValueError(f"Unknown default radio button {self.defaultRadioButton}")
 
 		return replace(self, contentOrder=self._orderedContent() if self.contentOrder else [])

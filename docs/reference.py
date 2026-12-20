@@ -67,7 +67,7 @@ def dialog_tables():
 			label = "TaskDialog.message(" + ", ".join(required) + ", ...)"
 		if name == "setContent": label = "setContent(**changes)"
 		key = name.lower()
-		if name in ("event", "eventFilter", "sizeHint", "hasHeightForWidth", "closeEvent", "keyPressEvent"):
+		if name in ("event", "eventFilter", "sizeHint", "hasHeightForWidth", "closeEvent", "keyPressEvent", "focusNextPrevChild"):
 			group = "Qt overrides"
 		elif "radio" in key or "field" in key or name == "refreshValidation": group = "Radio buttons and fields"
 		elif "expand" in key or "verification" in key: group = "Verification and details"
