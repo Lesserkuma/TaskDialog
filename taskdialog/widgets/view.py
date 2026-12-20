@@ -25,6 +25,7 @@ class DialogView(QtWidgets.QWidget):
 	def __init__(self, parent, config, details, text):
 		super().__init__(parent, objectName="taskDialogView")
 		self.setAttribute(QtCore.Qt.WA_StyledBackground)
+		self.setAutoFillBackground(True)
 		self.config = config
 		self.labels = []
 		self.heading = self.CreateLabel("heading", config.heading)
@@ -273,6 +274,11 @@ class DialogView(QtWidgets.QWidget):
 		if vista and palette.window().color().name() in ("#f3f3f3", "#efefef"):
 			palette.setColor(QtGui.QPalette.Window, QtGui.QColor("#f0f0f0"))
 		Color(self.mainArea, QtGui.QPalette.Window, palette.base())
+		base = palette.base().color().lightness()
+		hue, saturation, background, alpha = palette.window().color().getHsl()
+		if abs(background - base) < 15:
+			background = base - 15 if light else base + 15
+			palette.setColor(QtGui.QPalette.Window, QtGui.QColor.fromHsl(hue, saturation, background, alpha))
 		if not light and style_name == "fusion":
 			# Fusion fills unselected indicators and input fields with Base.
 			palette.setColor(QtGui.QPalette.Base, palette.window().color().lighter(150))
@@ -280,6 +286,9 @@ class DialogView(QtWidgets.QWidget):
 		stroke = palette.mid().color()
 		if vista and light and not palette.isBrushSet(QtGui.QPalette.Active, QtGui.QPalette.Mid):
 			stroke = QtGui.QColor("#dfdfdf")
+		if abs(stroke.lightness() - background) < 17 or abs(stroke.lightness() - base) < 17:
+			level = max(0, min(base, background) - 17) if light else min(255, max(base, background) + 17)
+			stroke = QtGui.QColor.fromHsl(hue, saturation, level, alpha)
 		highlight = palette.base().color() if light else palette.window().color().lighter(130)
 		for line in (self.lineActions, *self.SEPARATORS): line.SetColors(stroke)
 		for line in (self.lineFooter, self.lineDetails): line.SetColors(stroke, highlight)
