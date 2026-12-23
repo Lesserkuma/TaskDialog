@@ -9,6 +9,7 @@ from PySide6 import QtCore, QtWidgets
 
 from .fields import ControlId, FieldRef, TaskDialogField
 from .icons import Icon
+from .sounds import Sound, TaskDialogStandardSound
 
 if TYPE_CHECKING:
 	from .dialog import TaskDialog
@@ -114,6 +115,8 @@ class TaskDialogConfig:
 	#: Main icon or colored banner. Pass None to hide it.
 	icon: Icon = None
 	_: KW_ONLY
+	#: Sound to play when the dialog opens. Auto follows the main icon. Pass None for silence or a file path for a custom sound (WAV on Windows).
+	sound: Sound = TaskDialogStandardSound.Auto
 	#: Icon in the title bar where supported.
 	windowIcon: Icon = None
 	#: Qt style sheet applied to this dialog.

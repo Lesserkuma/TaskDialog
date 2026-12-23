@@ -5,6 +5,7 @@ from PySide6 import QtCore, QtWidgets, QtGui
 
 from .fields import ControlId, FieldRef, TaskDialogField, BindField, CreateField, FieldText, RequiredFieldCheck, TableTabTarget
 from .icons import Icon, IconOverrides, TaskDialogStandardIcon, TaskDialogSvg
+from .sounds import Sound, TaskDialogStandardSound, playSound
 from .config import (
 	ButtonRef, CheckInterval, ControlKey, RadioRef, Role, TaskDialogButton, TaskDialogConfig, TaskDialogProgressBarState, TaskDialogRadioButton,
 	TaskDialogStandardButton as Standard,
@@ -92,13 +93,13 @@ class TaskDialog(DialogWindow):
 	def message(cls, parent: QtWidgets.QWidget | None, caption: str, text: str, icon: Icon = TaskDialogStandardIcon.Information,
 		standardButtons: Standard | None = None, defaultButton: Standard | None = None, *,
 		heading: str = "", textFormat: QtCore.Qt.TextFormat = QtCore.Qt.AutoText,
-		windowIcon: Icon = None, iconOverrides: IconOverrides | None = None,
+		sound: Sound = TaskDialogStandardSound.Auto, windowIcon: Icon = None, iconOverrides: IconOverrides | None = None,
 		useFallbackIcons: bool = False) -> Standard | None:
 		"""Show a modal message and return the selected standard button or None."""
 		if standardButtons is None:
 			question = icon in (TaskDialogStandardIcon.Question, TaskDialogSvg.Question)
 			standardButtons = Standard.Yes | Standard.No if question else Standard.Ok
-		config = TaskDialogConfig(caption=caption, heading=heading, windowIcon=windowIcon, text=text, icon=icon,
+		config = TaskDialogConfig(caption=caption, heading=heading, windowIcon=windowIcon, text=text, icon=icon, sound=sound,
 			textFormat=textFormat, standardButtons=standardButtons, defaultButton=defaultButton)
 		dialog = cls(parent, config, iconOverrides=iconOverrides, useFallbackIcons=useFallbackIcons)
 		dialog.exec()
@@ -535,6 +536,7 @@ class TaskDialog(DialogWindow):
 		self._view.layout().activate()
 		self._FitWindow()
 		if not self.isWindow(): return
+		playSound(self.config.sound, self.config.icon)
 		target = self.button(self.config.defaultButton)
 		if self._buttonArea.implicitOk and target is None:
 			target = self.button(Standard.Ok)
