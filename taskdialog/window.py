@@ -1,3 +1,4 @@
+import ctypes
 import sys
 from weakref import proxy
 
@@ -5,6 +6,10 @@ from PySide6 import QtCore, QtWidgets, QtGui
 
 from .icons import resolveIcon
 from .widgets.view import DialogView
+
+_DWMWA_NCRENDERING_POLICY = 2
+_DWMNCRP_USEWINDOWSTYLE = 0
+_DWMNCRP_DISABLED = 1
 
 class DialogWindow(QtWidgets.QDialog):
 	"""Apply window options and fit the dialog to its screen."""
@@ -43,6 +48,13 @@ class DialogWindow(QtWidgets.QDialog):
 		self.finished.connect(lambda: dialog.setWindowModality(previous), QtCore.Qt.SingleShotConnection)
 		self.setResult(QtWidgets.QDialog.Rejected)
 		self.show()
+
+	def _DeferWindowFrame(self, defer):
+		if not self.isWindow() or QtWidgets.QApplication.platformName() != "windows": return
+		# During ShowWindow, DWM can briefly draw the dialog's border and shadow at (0, 0).
+		policy = ctypes.c_int(_DWMNCRP_DISABLED if defer else _DWMNCRP_USEWINDOWSTYLE)
+		ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(self.winId()), _DWMWA_NCRENDERING_POLICY,
+			ctypes.byref(policy), ctypes.sizeof(policy))
 
 	def _CenterWindow(self):
 		area = self.screen().availableGeometry()

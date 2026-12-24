@@ -794,6 +794,9 @@ class TaskDialog(DialogWindow):
 			if self.isWindow() and self.parentWidget(): self._CenterWindow()
 			self._WAIT_FOR_FRAME = (self.isWindow() and QtWidgets.QApplication.platformName() == "xcb"
 				and self.screen().name().startswith("XWAYLAND"))
+			self._DeferWindowFrame(True)
+		elif kind == QtCore.QEvent.ShowToParent:
+			self._DeferWindowFrame(False)
 		elif kind == QtCore.QEvent.Paint and self._WAIT_FOR_FRAME and self.windowHandle().isExposed():
 			# XWayland adds the frame after show().
 			self._WAIT_FOR_FRAME = False
