@@ -2,7 +2,7 @@ from math import ceil
 
 from PySide6 import QtCore, QtWidgets, QtGui
 
-from .style import AccentColor, HeadingFont, SetWrappingPolicy
+from .style import AccentColor, DialogStyle, HeadingFont, SetWrappingPolicy
 
 class TextBlock(QtWidgets.QTextBrowser):
 	"""Wrap even long paths and URLs without inserting characters into copied text."""
@@ -60,9 +60,18 @@ class TextBlock(QtWidgets.QTextBrowser):
 		self.setFocusPolicy(QtCore.Qt.TabFocus if self.HAS_LINK else QtCore.Qt.NoFocus)
 
 	def CopyDocument(self, source=None):
-		document = (source or self.document()).clone()
+		source = source or self.document()
+		document = source.clone()
+		document.setDocumentMargin(source.documentMargin())
 		document.documentLayout().setPaintDevice(self.viewport())
 		return document
+
+	def SetDocumentMargin(self, margin):
+		if self.document().documentMargin() == margin: return
+		self.document().setDocumentMargin(margin)
+		if self.LAYOUT_TEXT: self.LAYOUT_DOCUMENT.setDocumentMargin(margin)
+		self.SIZES.clear()
+		self.updateGeometry()
 
 	@QtCore.Slot()
 	def CheckScroll(self):
@@ -73,6 +82,23 @@ class TextBlock(QtWidgets.QTextBrowser):
 		document = self.LAYOUT_DOCUMENT if self.rawText == self.LAYOUT_TEXT else self.CopyDocument()
 		document.setTextWidth(available.width())
 		if document.size().toSize().height() <= available.height(): bar.setRange(0, 0)
+
+	def viewportEvent(self, event):
+		handled = super().viewportEvent(event)
+		# QTextBrowser resets the cursor on link activation and triple-click.
+		if event.type() in (QtCore.QEvent.MouseMove, QtCore.QEvent.MouseButtonRelease):
+			link = self.HAS_LINK and self.anchorAt(event.position().toPoint())
+			shape = QtCore.Qt.PointingHandCursor if link else QtCore.Qt.ArrowCursor
+			if self.viewport().cursor().shape() != shape: self.viewport().setCursor(shape)
+		return handled
+
+	def paintEvent(self, event):
+		if self.objectName() == "details":
+			theme = DialogStyle(self)
+			if theme:
+				with QtGui.QPainter(self.viewport()) as painter:
+					theme.drawDetails(painter, self.viewport().rect(), self.palette())
+		super().paintEvent(event)
 
 	def focusInEvent(self, event):
 		super().focusInEvent(event)

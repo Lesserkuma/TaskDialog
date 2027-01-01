@@ -51,6 +51,9 @@ class DialogWindow(QtWidgets.QDialog):
 
 	def _DeferWindowFrame(self, defer):
 		if not self.isWindow() or QtWidgets.QApplication.platformName() != "windows": return
+		# With a client-side title bar, disabling DWM lets Windows flash a system
+		# caption over an unpainted black client area before Qt draws the first frame.
+		if self._view.HasCustomTitleBar(): return
 		# During ShowWindow, DWM can briefly draw the dialog's border and shadow at (0, 0).
 		policy = ctypes.c_int(_DWMNCRP_DISABLED if defer else _DWMNCRP_USEWINDOWSTYLE)
 		ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(self.winId()), _DWMWA_NCRENDERING_POLICY,
@@ -59,11 +62,15 @@ class DialogWindow(QtWidgets.QDialog):
 	def _CenterWindow(self):
 		area = self.screen().availableGeometry()
 		parent = self.parentWidget() if self.config.relative else None
-		frame = self.frameGeometry()
+		# Before the first paint, frameGeometry() and move() can still include the
+		# system caption even though the custom title bar is inside the client area.
+		custom = self._view.HasCustomTitleBar()
+		frame = self.rect() if custom else self.frameGeometry()
 		frame.moveCenter(parent.window().frameGeometry().center() if parent else area.center())
 		x = max(area.left(), min(frame.left(), area.right() - frame.width() + 1))
 		y = max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1))
-		self.move(x, y)
+		if custom: self.setGeometry(x, y, frame.width(), frame.height())
+		else: self.move(x, y)
 
 	def hasHeightForWidth(self) -> bool:
 		"""Standalone windows account for text wrapping in sizeHint() instead."""
@@ -132,6 +139,7 @@ class DialogWindow(QtWidgets.QDialog):
 		self._DPI = self.logicalDpiY()
 		# A pending native resize can otherwise override the layout after a DPI change.
 		if syncWindow:
+			if not config.resizable and self.size() != size: self.resize(size)
 			window = self.windowHandle()
 			if window and window.size() != self.size(): window.resize(self.size())
 		self.updateGeometry()

@@ -2,7 +2,7 @@ from math import ceil
 
 from PySide6 import QtCore, QtWidgets, QtGui
 
-from .style import SetWrappingPolicy
+from .style import DialogStyle, SetWrappingPolicy
 
 def LayoutWidgets(layout):
 	for i in range(layout.count()):
@@ -31,6 +31,15 @@ def IconRow(icon, content, parent):
 	return row
 
 class FieldLabel(QtWidgets.QLabel):
+	def sizeHint(self):
+		size = super().sizeHint()
+		theme = DialogStyle(self)
+		if theme and self.wordWrap():
+			# Give short captions a shared column without forcing a minimum width on narrow screens.
+			size.setWidth(max(size.width(), theme.labelWidth))
+			size.setHeight(self.heightForWidth(size.width()))
+		return size
+
 	def eventFilter(self, field, event):
 		if event.type() in (QtCore.QEvent.ShowToParent, QtCore.QEvent.HideToParent):
 			self.setVisible(not field.isHidden())

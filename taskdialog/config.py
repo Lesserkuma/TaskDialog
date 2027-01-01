@@ -29,9 +29,9 @@ class TaskDialogStandardButton(IntFlag):
 	Close = QtButton.Close.value  #: Close the dialog.
 	Abort = QtButton.Abort.value  #: Abort the operation.
 	Ignore = QtButton.Ignore.value  #: Ignore the issue.
-	Help = QtButton.Help.value  #: Request help without closing.
+	Help = QtButton.Help.value  #: Request help and stay open unless assigned as the cancel button.
 	Continue = 1 << 28  #: Continue to the next step.
-	TryAgain = 1 << 29  #: Try the operation again.
+	TryAgain = 1 << 29  #: Try the operation again using the translated Retry caption.
 
 @dataclass(eq=False)
 class TaskDialogButton:
@@ -40,9 +40,12 @@ class TaskDialogButton:
 	#: Label or command link title. A standard button supplies its translated caption only.
 	text: str | TaskDialogStandardButton
 	_: KW_ONLY
-	#: Optional ID unique across custom buttons, command links and standard buttons.
+	#: Optional ID unique across custom buttons, command links and active standard buttons.
+	#: The integer value of TaskDialogStandardButton.Cancel is always reserved, even when Cancel is absent.
 	id: ControlId | None = None
-	#: None keeps custom buttons in order without a role icon. RejectRole and NoRole reject. HelpRole keeps the dialog open.
+	#: None keeps custom buttons in order without a role icon. RejectRole and NoRole reject.
+	#: HelpRole emits helpRequested and stays open. Assigning the button as cancel overrides its role,
+	#: suppresses helpRequested and rejects the dialog if closing is allowed.
 	role: Role | None = None
 	#: Icon beside the label. On a command link, it replaces the arrow.
 	icon: Icon = None
@@ -104,7 +107,22 @@ def ControlKey(control):
 
 @dataclass
 class TaskDialogConfig:
-	"""Settings for a single dialog. Runtime changes are local to the dialog."""
+	"""Settings used to construct a dialog. The dialog makes a shallow copy and prepares its own contentOrder.
+
+	Each new configuration gets fresh default lists. When you pass a configuration
+	to a dialog, the dialog shares its ``buttons``, ``commandLinks``, ``elevationButtons``,
+	``radioButtons`` and ``fields`` lists. Mutating a shared list affects both
+	configurations. Reassigning an attribute on the copy leaves the original
+	attribute unchanged.
+
+	``Icon`` accepts a standard icon, a bundled SVG, a TaskDialogIcon, a file
+	path, a QIcon, a QPixmap or None. Use ``contentOrder`` to arrange sections
+	by name or place an individual control with a tuple such as ``("field", "host")``.
+	See `ContentItem`_ for all forms. Use ``("space", pixels)`` for a gap
+	from 0 to 16,777,215 pixels and ``("text", message)`` for additional text.
+	Sections and individual controls can appear once each. Separators, gaps
+	and additional text can repeat.
+	"""
 
 	#: Text in the window title bar.
 	caption: str = ""
@@ -115,13 +133,14 @@ class TaskDialogConfig:
 	#: Main icon or colored banner. Pass None to hide it.
 	icon: Icon = None
 	_: KW_ONLY
-	#: Sound to play when the dialog opens. Auto follows the main icon. Pass None for silence or a file path for a custom sound (WAV on Windows).
+	#: Sound on opening. Auto uses only mapped TaskDialogStandardIcon values. SVGs and custom icons stay silent.
+	#: Pass None for silence or a file path for a custom sound (WAV on Windows).
 	sound: Sound = TaskDialogStandardSound.Auto
 	#: Icon in the title bar where supported.
 	windowIcon: Icon = None
 	#: Qt style sheet applied to this dialog.
 	styleSheet: str = ""
-	#: Text format for all dialog sections. Field labels have their own labelFormat.
+	#: Format of the heading, message, additional paragraphs, built-in details and footer. Field labels use labelFormat.
 	textFormat: QtCore.Qt.TextFormat = QtCore.Qt.AutoText
 
 	#: None adds OK when there are no custom buttons or links. NoButton suppresses it.
@@ -135,10 +154,11 @@ class TaskDialogConfig:
 	#: Button or command link activated by Enter or a timeout. Automatic selection applies only to Enter.
 	defaultButton: ButtonRef | None = None
 	#: Button triggered by Esc or closing the window. Defaults to the standard Cancel button if present.
+	#: A hidden or disabled cancel button blocks both actions. A help button assigned here cancels without requesting help.
 	cancelButton: ButtonRef | None = None
 	#: Mark these buttons with a shield without requesting privileges.
 	elevationButtons: list[ButtonRef] = field(default_factory=list)
-	#: Allow Esc and the window close button to cancel the dialog even when there is no Cancel button.
+	#: When there is no cancel button, allow Esc and window close to report TaskDialogStandardButton.Cancel and reject the dialog unless vetoed.
 	allowCancel: bool = True
 	#: Keep custom buttons in the order supplied instead of grouping them by role.
 	keepButtonOrder: bool = False
@@ -153,6 +173,9 @@ class TaskDialogConfig:
 	fields: list[TaskDialogField] = field(default_factory=list)
 	#: Place labels beside their fields. Full-width fields keep the label above the widget.
 	twoColumn: bool = False
+	#: Place the icon beside a nonempty heading to free the width below it. An explicit icon position
+	#: or an item before the heading in contentOrder prevents this. Colored banners always use the header.
+	fullWidthContent: bool = False
 	#: Arrange sections and individual controls. Omitted groups follow in their usual order.
 	contentOrder: list[ContentItem] = field(default_factory=list)
 
@@ -166,7 +189,7 @@ class TaskDialogConfig:
 	expandedWidget: Callable[[], QtWidgets.QWidget] | QtWidgets.QWidget | None = None
 	#: Limit the height of the details in pixels. Zero leaves the height unrestricted.
 	expandedMaximumHeight: int = 0
-	#: Show the details when the dialog opens.
+	#: Start with the expander checked to show the details if content is available.
 	expanded: bool = False
 	#: Custom icon for the details toggle.
 	expanderIcon: Icon = None
@@ -183,10 +206,11 @@ class TaskDialogConfig:
 	footerText: str = ""
 	#: Small icon beside the footer text.
 	footerIcon: Icon = None
-	#: Draw separator lines around footer sections.
-	footerSeparator: bool = True
-	#: Place the footer beside the buttons when there is enough room.
-	inlineFooter: bool = False
+	#: Draw separators between footer sections. None uses the style setting, which defaults to True.
+	footerSeparator: bool | None = None
+	#: Allow the footer beside the button row if it fits and the left side is empty. A visible verification
+	#: box, a button-row expander or a visible buttonAreaWidget prevents this. None uses the style setting, which defaults to False.
+	inlineFooter: bool | None = None
 	#: Function that receives the dialog and returns the text to copy on Ctrl+C. Selected text takes priority.
 	copyText: Callable[["TaskDialog"], str] | None = None
 
@@ -231,7 +255,8 @@ class TaskDialogConfig:
 	minimize: bool = False
 	#: Show the dialog without activating it.
 	noForeground: bool = False
-	#: Center the dialog over its parent window when available. Set to False to center it on the screen.
+	#: With a parent, center over the parent window if True or in the available screen area if False.
+	#: Without a parent, Qt and the window system determine placement.
 	relative: bool = True
 
 	@property
@@ -267,7 +292,7 @@ class TaskDialogConfig:
 		return [*order, *(name for name in groups if name not in seen)]
 
 	def _Prepare(self):
-		"""Validate once and keep runtime changes local to this dialog."""
+		"""Validate the settings and prepare the dialog's shallow copy."""
 		if self.maximumWidth <= 0 or not 0 <= self.minimumWidth <= self.maximumWidth <= 16_777_215:
 			raise ValueError("Check the minimum and maximum widths.")
 		if not 0 < self.widthFactor < inf:

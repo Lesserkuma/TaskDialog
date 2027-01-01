@@ -15,19 +15,32 @@ class TaskDialogStandardSound(Enum):
 	"""
 
 	# The standard sounds use the Windows MessageBeep flags.
-	Auto = None  #: Match the main icon if it is the standard Information, Warning or Error icon. Otherwise stay silent.
+	#: Only TaskDialogStandardIcon values select a sound. Information, Warning, Error and Question use their matching sounds.
+	#: ShieldWarningYellowBar and ShieldErrorRedBar use Warning and Error. Success and ShieldSuccessGreenBar use Information.
+	#: All other inputs, including TaskDialogSvg and TaskDialogIcon with a banner, stay silent.
+	Auto = None
 	Default = 0x00  #: Play the default system sound.
-	Information = 0x40  #: Play the information sound.
-	Warning = 0x30  #: Play the warning sound.
-	Error = 0x10  #: Play the error sound.
-	Question = 0x20  #: Play the question sound. The Question icon alone is silent.
+	Error = 0x10  #: Play the system error sound.
+	Question = 0x20  #: Play the system question sound.
+	Warning = 0x30  #: Play the system warning sound.
+	Information = 0x40  #: Play the system information sound.
 
 Sound = TaskDialogStandardSound | str | Path | None
 
+_AUTO_SOUNDS = {
+	TaskDialogStandardIcon.Information: TaskDialogStandardSound.Information,
+	TaskDialogStandardIcon.Warning: TaskDialogStandardSound.Warning,
+	TaskDialogStandardIcon.Error: TaskDialogStandardSound.Error,
+	TaskDialogStandardIcon.Question: TaskDialogStandardSound.Question,
+	TaskDialogStandardIcon.Success: TaskDialogStandardSound.Information,
+	TaskDialogStandardIcon.ShieldWarningYellowBar: TaskDialogStandardSound.Warning,
+	TaskDialogStandardIcon.ShieldErrorRedBar: TaskDialogStandardSound.Error,
+	TaskDialogStandardIcon.ShieldSuccessGreenBar: TaskDialogStandardSound.Information,
+}
+
 def automaticSound(icon: Icon) -> TaskDialogStandardSound | None:
-	if isinstance(icon, TaskDialogStandardIcon) and icon.name in ("Information", "Warning", "Error"):
-		return TaskDialogStandardSound[icon.name]
-	return None
+	if not isinstance(icon, TaskDialogStandardIcon): return None
+	return _AUTO_SOUNDS.get(icon)
 
 def _startPlayer(player: str, *args: str) -> None:
 	if not player: return

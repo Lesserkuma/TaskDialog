@@ -1,6 +1,6 @@
 from PySide6 import QtCore, QtWidgets, QtGui
 
-from .style import STYLE_EVENTS, AccentColor, HeadingFont, Metric
+from .style import STYLE_EVENTS, AccentColor, DialogStyle, HeadingFont, Metric
 
 class LinkLabel(QtWidgets.QLabel):
 	"""Allow a path or other unbroken word to wrap within the available width."""
@@ -32,6 +32,8 @@ class LinkLabel(QtWidgets.QLabel):
 
 class CommandLinkButton(QtWidgets.QPushButton):
 	"""A keyboard-accessible command link with a wrapping title and optional description."""
+
+	_styledDescription = False
 
 	def __init__(self, text: str = "", descriptionText: str = "", parent: QtWidgets.QWidget | None = None,
 		*, arrow: bool = True, descriptionItalic: bool = False) -> None:
@@ -79,6 +81,10 @@ class CommandLinkButton(QtWidgets.QPushButton):
 		font.setItalic(italic)
 		self._lblDescription.setFont(font)
 
+	def setDefault(self, default):
+		super().setDefault(default)
+		if DialogStyle(self): self._Refresh()
+
 	def titleWidth(self) -> int:
 		"""Return the width of the longest title line in pixels."""
 		metrics = self._lblTitle.fontMetrics()
@@ -112,30 +118,51 @@ class CommandLinkButton(QtWidgets.QPushButton):
 		description = self.accessibleDescription()
 		shift = int(not description)
 		layout = self.layout()
-		self._lblTitle.setFont(HeadingFont(self.font()))
-		layout.setRowMinimumHeight(0, self._lblTitle.fontMetrics().height() + shift)
-		if windows:
+		theme = DialogStyle(self)
+		self._lblTitle.setFont(theme.font(self.font(), "command") if theme else HeadingFont(self.font()))
+		if theme or self._styledDescription:
+			font = theme.font(self.font(), "secondary") if theme else QtGui.QFont()
+			font.setItalic(self._lblDescription.font().italic())
+			self._lblDescription.setFont(font)
+			self._styledDescription = bool(theme)
+		line = self._lblTitle.fontMetrics().height() + shift
+		if theme:
+			size, inset = theme.linkIcon, theme.linkInset
+			top = bottom = theme.linkPadding
+			line, spacing, gap = theme.linkLine, theme.descriptionGap, theme.linkIconGap
+		elif windows:
 			inset = size // 4 if symbol else 7
 			top = Metric(size, 10, 11, 10, 11) - shift
 			bottom = 10 + (shift if size == 32 else 0)
-		else: inset = top = bottom = size // 2
+			spacing, gap = Metric(size, 0, 1, 2, 2), 13
+		else:
+			inset = top = bottom = gap = size // 2
+			spacing = size // 6
 		layout.setContentsMargins(inset, top, inset, bottom)
-		layout.setHorizontalSpacing(13 if windows else inset)
-		layout.setVerticalSpacing(Metric(size, 0, 1, 2, 2) if windows else size // 6)
+		layout.setHorizontalSpacing(gap)
+		layout.setRowMinimumHeight(0, line)
+		layout.setVerticalSpacing(spacing)
 		self._lblSymbol.setFixedSize(size, size)
 		self._lblSymbol.setVisible(symbol)
 		self._lblSymbol.setPixmap(icon.pixmap(self._lblSymbol.size(), self.devicePixelRatioF()))
 		palette = self.palette()
 		light_windows = windows and palette.base().color().lightness() > 128
 		disabled = QtGui.QColor("#7e859c") if light_windows else palette.color(QtGui.QPalette.Disabled, QtGui.QPalette.Text)
-		palette.setColor(QtGui.QPalette.Text, QtGui.QColor("#0078d7") if light_windows else AccentColor(palette))
-		palette.setColor(QtGui.QPalette.Disabled, QtGui.QPalette.Text, disabled)
+		if theme:
+			title, detail = theme.commandColor(palette, self.isDefault()), theme.secondary(palette)
+		else:
+			title = QtGui.QColor("#0078d7") if light_windows else AccentColor(palette)
+			detail = title if windows else None
 		rtl = self.isRightToLeft()
 		self._lblDescription.setText("\u200f" + description if rtl and description else description)
-		for label in (self._lblTitle, self._lblDescription):
+		for label, color in ((self._lblTitle, title), (self._lblDescription, detail)):
 			label.setAlignment(QtCore.Qt.AlignAbsolute | QtCore.Qt.AlignVCenter | (QtCore.Qt.AlignRight if rtl else QtCore.Qt.AlignLeft))
-			if not label.testAttribute(QtCore.Qt.WA_StyleSheetTarget):
-				label.setPalette(palette if windows or label is self._lblTitle else self.palette())
+			if label.testAttribute(QtCore.Qt.WA_StyleSheetTarget): continue
+			colors = self.palette()
+			if color is not None:
+				colors.setColor(QtGui.QPalette.Text, color)
+				colors.setColor(QtGui.QPalette.Disabled, QtGui.QPalette.Text, disabled)
+			label.setPalette(colors)
 		self.update()
 
 	def changeEvent(self, event):
@@ -145,11 +172,14 @@ class CommandLinkButton(QtWidgets.QPushButton):
 	def paintEvent(self, event):
 		painter = QtWidgets.QStylePainter(self)
 		painter.setRenderHint(QtWidgets.QStylePainter.Antialiasing)
+		theme = DialogStyle(self)
 		active = self.underMouse() or self.isDown()
 		if self.testAttribute(QtCore.Qt.WA_StyleSheetTarget):
 			option = QtWidgets.QStyleOptionButton()
 			self.initStyleOption(option)
 			painter.drawControl(QtWidgets.QStyle.CE_PushButtonBevel, option)
+		elif theme:
+			theme.drawCommandLink(painter, self)
 		elif self.isEnabled() and (active or self.hasFocus() or self.isDefault()):
 			color = self._lblTitle.palette().text().color()
 			windows = self.style().objectName() == "windowsvista"
@@ -168,11 +198,15 @@ class CommandLinkButton(QtWidgets.QPushButton):
 			metrics = title.fontMetrics()
 			top = title.y() + (title.height() - title.heightForWidth(title.width())) / 2
 			painter.translate(rect.center().x() + .5, top + metrics.ascent() - metrics.capHeight() / 2)
-			scale = rect.width() / 20
-			painter.scale(-scale if self.isRightToLeft() else scale, scale)
-			color = self._lblTitle.palette().text().color()
-			painter.setPen(QtGui.QPen(color, 1.4, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
-			painter.drawLine(-8, 0, 8, 0)
-			painter.drawLine(3, -5, 8, 0)
-			painter.drawLine(3, 5, 8, 0)
+			if self.isRightToLeft(): painter.scale(-1, 1)
+			if theme:
+				theme.drawCommandArrow(painter, self)
+			else:
+				scale = rect.width() / 20
+				painter.scale(scale, scale)
+				color = self._lblTitle.palette().text().color()
+				painter.setPen(QtGui.QPen(color, 1.4, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+				painter.drawLine(-8, 0, 8, 0)
+				painter.drawLine(3, -5, 8, 0)
+				painter.drawLine(3, 5, 8, 0)
 		painter.end()

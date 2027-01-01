@@ -64,13 +64,31 @@ class ShortcutTimer(QtCore.QTimer):
 		return False
 
 class TaskDialog(DialogWindow):
-	"""A configurable dialog with command links, input fields and expandable details."""
+	"""A configurable dialog with command links, input fields and expandable details.
+
+	Pass a control object or its integer or string ID wherever a method accepts
+	``key``. For standard buttons, use a ``TaskDialogStandardButton`` value.
+	Signals pass the ID if present, otherwise the original object. Clearing a
+	radio selection emits ``radioButtonChanged(None)``.
+
+	``exec()`` returns the Qt dialog result. Use ``clickedButton()`` for the
+	custom button object and ``clickedButtonId()`` for an ID or standard button.
+
+	``dialog.config`` is a shallow copy of the supplied settings. It shares
+	the control lists with the original configuration. Use the dialog's methods
+	to update live controls and read their current state. For example,
+	``setContent(verificationText="Remember")`` updates the check box directly.
+	Read its label with ``verificationCheckBox().text()``.
+
+	``iconOverrides`` and ``useFallbackIcons`` hold the replacement map and the
+	choice of bundled icons. See `Icon types`_ for accepted values.
+	"""
 
 	#: () The dialog is shown, before its timers, layout and focus are initialized.
 	dialogConstructed = QtCore.Signal()
 	#: () Display initialization finishes, after dialogConstructed.
 	created = QtCore.Signal()
-	#: (key) A button or command link is activated. Call preventClose() here to veto the click.
+	#: (key) A button or command link is activated, or the dialog handles a close request without a cancel button (key is TaskDialogStandardButton.Cancel). Call preventClose() here to veto closing.
 	buttonClicked = QtCore.Signal(object)
 	#: (key, value) A field reports its current value.
 	fieldChanged = QtCore.Signal(object, object)
@@ -80,27 +98,37 @@ class TaskDialog(DialogWindow):
 	radioButtonChanged = QtCore.Signal(object)
 	#: (checked) The verification check box is ticked or cleared.
 	verificationChanged = QtCore.Signal(bool)
-	#: (expanded) The details are expanded or collapsed.
+	#: (expanded) The expander's checked state changes, even when there is no detail content.
 	expandedChanged = QtCore.Signal(bool)
 	#: (url) A link in the dialog text is activated. The application decides how to open it.
 	hyperlinkClicked = QtCore.Signal(str)
 	#: (milliseconds) The timer reports total milliseconds since showing the dialog or resetting the timer.
 	timerElapsed = QtCore.Signal(int)
-	#: () The user presses F1 or activates a help button.
+	#: () The dialog handles F1 or the user activates a help button that is not assigned as the cancel button.
 	helpRequested = QtCore.Signal()
 
 	@classmethod
 	def message(cls, parent: QtWidgets.QWidget | None, caption: str, text: str, icon: Icon = TaskDialogStandardIcon.Information,
 		standardButtons: Standard | None = None, defaultButton: Standard | None = None, *,
-		heading: str = "", textFormat: QtCore.Qt.TextFormat = QtCore.Qt.AutoText,
+		heading: str = "", textFormat: QtCore.Qt.TextFormat = QtCore.Qt.AutoText, fullWidthContent: bool = False,
 		sound: Sound = TaskDialogStandardSound.Auto, windowIcon: Icon = None, iconOverrides: IconOverrides | None = None,
 		useFallbackIcons: bool = False) -> Standard | None:
-		"""Show a modal message and return the selected standard button or None."""
+		"""Show a modal message and return the selected standard button.
+		Esc or window close returns TaskDialogStandardButton.Cancel even when Cancel is absent.
+		If the dialog ends without a recorded button, for example via reject(), message() returns None.
+
+		:param standardButtons: None gives Yes and No for TaskDialogStandardIcon.Question or
+		    TaskDialogSvg.Question and OK otherwise.
+		:param defaultButton: Choose the default button for Enter.
+		:param textFormat: Format of the heading and message.
+		:param fullWidthContent: Place the icon beside a nonempty heading to free the width below it.
+		    Colored banners always use the header.
+		"""
 		if standardButtons is None:
 			question = icon in (TaskDialogStandardIcon.Question, TaskDialogSvg.Question)
 			standardButtons = Standard.Yes | Standard.No if question else Standard.Ok
 		config = TaskDialogConfig(caption=caption, heading=heading, windowIcon=windowIcon, text=text, icon=icon, sound=sound,
-			textFormat=textFormat, standardButtons=standardButtons, defaultButton=defaultButton)
+			textFormat=textFormat, fullWidthContent=fullWidthContent, standardButtons=standardButtons, defaultButton=defaultButton)
 		dialog = cls(parent, config, iconOverrides=iconOverrides, useFallbackIcons=useFallbackIcons)
 		dialog.exec()
 		dialog.deleteLater()
@@ -108,6 +136,13 @@ class TaskDialog(DialogWindow):
 
 	def __init__(self, parent: QtWidgets.QWidget | None = None, config: TaskDialogConfig | None = None, *,
 		iconOverrides: IconOverrides | None = None, useFallbackIcons: bool = False) -> None:
+		"""Create a dialog from the supplied settings.
+
+		:param parent: Parent widget or None for a standalone dialog.
+		:param config: Settings for this dialog.
+		:param iconOverrides: Map standard icons to replacement images.
+		:param useFallbackIcons: Use bundled SVG icons for standard symbols without a replacement.
+		"""
 		super().__init__(parent)
 		self.setObjectName("taskDialog")
 		self.iconOverrides = iconOverrides or {}
@@ -120,6 +155,7 @@ class TaskDialog(DialogWindow):
 			timeout=lambda: dialog.timerElapsed.emit(dialog._CLOCK.elapsed()))
 		self._tmrUpdate = QtCore.QTimer(self, timerType=QtCore.Qt.PreciseTimer, timeout=lambda: dialog._UpdateTimer(dialog._CLOCK.elapsed()))
 		self._tmrClose = AutoCloseTimer(self, singleShot=True, timerType=QtCore.Qt.PreciseTimer, timeout=self._AutoClose)
+		self._tmrScreen = QtCore.QTimer(self, singleShot=True, timeout=self._ScreenChanged)
 		Column(parent=self).setSizeConstraint(QtWidgets.QLayout.SetNoConstraint)
 
 		config = (config or TaskDialogConfig())._Prepare()
@@ -162,24 +198,51 @@ class TaskDialog(DialogWindow):
 		if config.styleSheet: self.setStyleSheet(config.styleSheet)
 
 	def setContent(self, *, heading: str | None = None, text: str | None = None,
-		textFormat: QtCore.Qt.TextFormat | None = None,
+		textFormat: QtCore.Qt.TextFormat | None = None, fullWidthContent: bool | None = None,
 		expandedInformation: str | None = None, footerText: str | None = None,
 		verificationText: str | None = None, expandInFooter: bool | None = None,
 		inlineFooter: bool | None = None, footerSeparator: bool | None = None,
 		icon: Icon | EllipsisType = ..., footerIcon: Icon | EllipsisType = ...,
 		windowIcon: Icon | EllipsisType = ..., expanderIcon: Icon | EllipsisType = ...,
 		resize: bool = True) -> None:
-		"""Update the supplied sections. Clear text with an empty string and icons with None."""
+		"""Update only the supplied settings. Clear text with an empty string and reset icons with None.
+		For text and layout options, None preserves the current value.
+
+		Omit a parameter to keep its value. For the four icon parameters, the
+		default ``...`` means unchanged and ``None`` removes the custom image.
+		For text, formatting and layout options, ``None`` means unchanged.
+		Use ``""`` to clear text.
+
+		Use ``resize=False`` to replace existing text in the space already reserved
+		for it. You can also change ``textFormat`` and ``windowIcon`` in this mode.
+		The following arguments raise ``TypeError`` with ``resize=False`` even if
+		the new value matches the old one.
+
+		* ``icon``, ``footerIcon`` or ``expanderIcon`` with any value except ``...``,
+		  including ``None``.
+		* ``verificationText``, ``fullWidthContent``, ``expandInFooter``, ``inlineFooter``
+		  or ``footerSeparator`` with any value except ``None``.
+
+		:param expandedInformation: Replace built-in details. With a custom expanded widget,
+		    any value except None raises TypeError.
+		:param verificationText: Update the check box label. An empty string hides it. None leaves it unchanged.
+		:param inlineFooter: Allow or disable placement beside the buttons. None keeps the current setting.
+		    The footer still needs room and an empty left side of the button row.
+		:param footerSeparator: Enable or disable footer separators. None keeps the current setting.
+		:param windowIcon: Replace the title bar icon. None restores the original icon. This also works with resize=False.
+		:param resize: Keep True when adding or removing sections. False reuses the space reserved for existing text.
+		"""
 		config = self.config
 		view = self._view
 		if expandedInformation is not None and config.expandedWidget is not None:
 			raise TypeError("This dialog uses a custom expanded widget.")
-		refresh = any(value is not None for value in (verificationText, expandInFooter, inlineFooter, footerSeparator))
+		refresh = any(value is not None for value in (verificationText, expandInFooter, inlineFooter, footerSeparator, fullWidthContent))
 		refresh = refresh or icon is not ... or footerIcon is not ... or expanderIcon is not ...
 		if refresh and not resize: raise TypeError("Changing sections or icons requires resize=True")
 		if icon is not ...: config.icon = icon
 		if footerIcon is not ...: config.footerIcon = footerIcon
 		if expanderIcon is not ...: config.expanderIcon = expanderIcon
+		if fullWidthContent is not None: config.fullWidthContent = fullWidthContent
 		if expandInFooter is not None: config.expandInFooter = expandInFooter
 		if inlineFooter is not None: config.inlineFooter = inlineFooter
 		if footerSeparator is not None: config.footerSeparator = footerSeparator
@@ -205,7 +268,8 @@ class TaskDialog(DialogWindow):
 				label.TEXT_FORMAT = textFormat
 				label.setText(label.rawText, resize=resize)
 		if expandedInformation is not None: self._expandedWidget = view.details
-		if refresh: view.Refresh()
+		# Adding or removing a heading can move it between the body and the banner.
+		if refresh or (config.fullWidthContent and update_layout and heading is not None): view.Refresh()
 		elif update_layout: view.UpdateSections()
 		elif resize: view.FitContent()
 
@@ -234,11 +298,11 @@ class TaskDialog(DialogWindow):
 		return self._expandedWidget
 
 	def isExpanded(self) -> bool:
-		"""Check whether the details are expanded."""
+		"""Return the expander's checked state. This can be True even when there is no detail content."""
 		return self._view.expander.isChecked()
 
 	def setExpanded(self, expanded: bool) -> None:
-		"""Expand or collapse the details."""
+		"""Set the expander's checked state. Details are visible only when content is available and the expander is checked."""
 		self._view.expander.setChecked(expanded)
 
 	def progressBar(self) -> ProgressBar:
@@ -259,7 +323,7 @@ class TaskDialog(DialogWindow):
 
 	@QtCore.Slot(float)
 	def setProgressValue(self, value: float) -> None:
-		"""Set the progress within the configured range, including fractional values."""
+		"""Set progress, including fractional values. Values outside the inclusive range are ignored."""
 		self._view.bar.setValue(value)
 
 	def addRadioButton(self, option: TaskDialogRadioButton) -> QtWidgets.QRadioButton:
@@ -362,7 +426,7 @@ class TaskDialog(DialogWindow):
 
 	@staticmethod
 	def buttonText(text: str | Standard, *, mnemonic: bool = False) -> str:
-		"""Translate a standard caption, optionally keeping mnemonics. Custom strings pass through unchanged."""
+		"""Translate a standard caption. TryAgain uses the Retry caption. With mnemonic=True, keep mnemonic markers except for Continue and TryAgain. Custom strings pass through unchanged."""
 		if isinstance(text, str): return text
 		source = _CAPTIONS.get(text, text.name)
 		context = "QWizard" if text == Standard.Continue else "QPlatformTheme"
@@ -453,6 +517,7 @@ class TaskDialog(DialogWindow):
 
 	@property
 	def allowCancel(self) -> bool:
+		"""Allow Esc and the window close button to dismiss the dialog when there is no cancel button."""
 		return self.config.allowCancel
 
 	@allowCancel.setter
@@ -477,7 +542,7 @@ class TaskDialog(DialogWindow):
 		if window: window.setFlag(flag, enabled)
 
 	def cancelButton(self) -> ButtonRef | None:
-		"""Get the configured cancel button, or the standard Cancel button if present."""
+		"""Return the cancel button, resolving a custom ID to its TaskDialogButton object. Without an explicit choice, return TaskDialogStandardButton.Cancel if present, otherwise None."""
 		if self.config.cancelButton is not None: return self._buttonArea.Resolve(self.config.cancelButton)
 		return Standard.Cancel if Standard.Cancel in self._BUTTONS else None
 
@@ -493,7 +558,7 @@ class TaskDialog(DialogWindow):
 		if self.config.defaultButton is None: self.setDefaultButton(None)
 
 	def defaultButton(self) -> ButtonRef | None:
-		"""Return the configured default or None for automatic selection."""
+		"""Return the configured default, resolving a custom ID to its TaskDialogButton object. Automatic selection returns None."""
 		return self._buttonArea.Resolve(self.config.defaultButton)
 
 	def setDefaultButton(self, button: ButtonRef | None) -> None:
@@ -531,8 +596,8 @@ class TaskDialog(DialogWindow):
 			button.setFocus()
 
 	def _InitializeDisplay(self):
-		self.dialogConstructed.emit()
 		self.resetTimer()
+		if self._view.theme: self._view.UpdateOuterMargins()
 		self._view.layout().activate()
 		self._FitWindow()
 		if not self.isWindow(): return
@@ -557,8 +622,8 @@ class TaskDialog(DialogWindow):
 		self._clicked = None
 		super().reject()
 
-	def closeEvent(self, event) -> None:
-		"""Try the cancel button or apply allowCancel when no cancel button is available."""
+	def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+		"""Click the cancel button if visible and enabled. A hidden or disabled cancel button blocks closing. With no cancel button, allowCancel controls whether to emit buttonClicked with TaskDialogStandardButton.Cancel and reject unless vetoed."""
 		if not self._CanClose():
 			event.ignore()
 			return
@@ -636,7 +701,7 @@ class TaskDialog(DialogWindow):
 		if details and self.config.expandInFooter: parts.append("[Expanded Information]\n" + details)
 		return "\n\n".join(parts)
 
-	def focusNextPrevChild(self, forward):
+	def focusNextPrevChild(self, forward: bool) -> bool:
 		"""Track keyboard navigation when moving focus between controls."""
 		# Qt also moves focus when the current control is disabled or hidden.
 		previous = self.focusWidget()
@@ -645,7 +710,7 @@ class TaskDialog(DialogWindow):
 		self._keyboardFocus = self.focusWidget() if moved and navigating else None
 		return moved
 
-	def keyPressEvent(self, event) -> None:
+	def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
 		"""Handle shortcuts, F1, Esc and Enter when the focused widget leaves them unhandled."""
 		key, focused = event.key(), self.focusWidget()
 		enter = key in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter)
@@ -735,13 +800,18 @@ class TaskDialog(DialogWindow):
 		if not elapsed: self._view.bar.setValue(config.progressValue)
 		elif delta and self._view.bar.state == TaskDialogProgressBarState.Normal:
 			bar = self._view.bar
-			span = bar.maximum() - bar.minimum()
+			minimum, maximum = bar.minimum(), bar.maximum()
+			span = maximum - minimum
 			if not span: return
 			steps = int(span) if span >= 1 else 100
 			step_size = span / steps
-			position = (bar.value() - bar.minimum()) / step_size
+			value = bar.value()
+			position = steps if value == maximum else (value - minimum) / step_size
+			# Recover exact animation steps without rounding manually set fractional values.
+			nearest = round(position)
+			if value == minimum + nearest * step_size: position = nearest
 			position = (position + delta) % (steps + 1)
-			bar.setValue(min(bar.maximum(), bar.minimum() + position * step_size))
+			bar.setValue(maximum if position >= steps else minimum + position * step_size)
 
 	def _SetCountdown(self, seconds):
 		button = self.button(self.config.defaultButton)
@@ -770,7 +840,7 @@ class TaskDialog(DialogWindow):
 		else:
 			self.reject()
 
-	def event(self, event) -> bool:
+	def event(self, event: QtCore.QEvent) -> bool:
 		"""Handle display initialization, timer cleanup and changes to the window or style."""
 		kind = event.type()
 		if kind == QtCore.QEvent.ShortcutOverride and event.modifiers() == QtCore.Qt.AltModifier:
@@ -789,6 +859,8 @@ class TaskDialog(DialogWindow):
 		elif kind == QtCore.QEvent.Show and not event.spontaneous():
 			self.setResult(QtWidgets.QDialog.Rejected)
 			self._clicked = None
+			self.dialogConstructed.emit()
+			if not self.isVisible(): return handled
 			self._InitializeDisplay()
 			self.created.emit()
 			if self.isWindow() and self.parentWidget(): self._CenterWindow()
@@ -801,8 +873,9 @@ class TaskDialog(DialogWindow):
 			# XWayland adds the frame after show().
 			self._WAIT_FOR_FRAME = False
 			if self.parentWidget(): QtCore.QTimer.singleShot(0, self, self._CenterWindow)
-		elif kind == QtCore.QEvent.ScreenChangeInternal:
-			QtCore.QTimer.singleShot(0, self, self._ScreenChanged)
+		elif kind in (QtCore.QEvent.ScreenChangeInternal, QtCore.QEvent.DevicePixelRatioChange):
+			# Fit once after Qt has applied both the new screen and its scale.
+			self._tmrScreen.start(0)
 		elif (kind == QtCore.QEvent.WindowTitleChange and self.isVisible()
 			and self._AUTO_SIZE is not None and self.config.sizeToContent):
 			self._FitWindow()
@@ -820,8 +893,9 @@ class TaskDialog(DialogWindow):
 		self._buttonArea.AlignButtons()
 		self._view.Refresh()
 		self._FitWindow(syncWindow=True)
+		for block in self._view.findChildren(TextBlock): block.CheckScroll()
 
-	def eventFilter(self, watched, event) -> bool:
+	def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
 		"""Handle child widget events such as copying, table navigation and layout changes."""
 		kind = event.type()
 		if kind == QtCore.QEvent.FocusIn and event.reason() == QtCore.Qt.ShortcutFocusReason:

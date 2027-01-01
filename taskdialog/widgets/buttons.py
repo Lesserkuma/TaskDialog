@@ -156,6 +156,8 @@ class ButtonArea(QtWidgets.QWidget):
 		self.implicitOk = config.standardButtons is None and Standard.Ok in self._BUTTONS
 		for button in config.buttons: self.AddButton(button)
 		for link in config.commandLinks: self.AddButton(link, commandLink=True)
+		# Sizing spin box labels can already have measured the empty button row.
+		self.updateGeometry()
 
 	def RemoveStandard(self, id):
 		button = self._BUTTONS.pop(id).button

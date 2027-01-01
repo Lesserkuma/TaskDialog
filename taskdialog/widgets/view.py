@@ -11,7 +11,7 @@ from .layout import Divider, FieldLabel, ScrollArea, Column, FormLayout, IconRow
 from .controls import Banner, Verification
 from .expander import Expander
 from .progressbar import ProgressBar
-from .style import AccentColor, HeadingFont, Metric
+from .style import AccentColor, DialogStyle, HeadingFont, Metric
 from .text import TextBlock
 
 def Color(widget, role, brush):
@@ -20,6 +20,7 @@ def Color(widget, role, brush):
 	widget.setPalette(palette)
 
 class DialogView(QtWidgets.QWidget):
+	theme = None
 	ready = False  # Initial controls come from an already validated configuration.
 
 	def __init__(self, parent, config, details, text):
@@ -180,9 +181,11 @@ class DialogView(QtWidgets.QWidget):
 			if expanding:
 				bar = self.scrollOptions.verticalScrollBar()
 				if not bar.isVisible(): bar.setRange(0, 0)
-			else: self.mainArea.layout().activate()
+			else:
+				# Remove collapsed rows before measuring the smaller window.
+				self.mainArea.layout().activate()
 			self.mainArea.updateGeometry()
-			QtWidgets.QApplication.sendPostedEvents(self, QtCore.QEvent.LayoutRequest)
+			self.parentWidget()._FitWindow()
 
 	def AddRadio(self, radio, index):
 		if self.config.contentOrder:
@@ -221,6 +224,14 @@ class DialogView(QtWidgets.QWidget):
 			caption.setWordWrap(required > available)
 		form.addRow(caption, widget)
 
+	def HasCustomTitleBar(self):
+		# A custom title bar sits above the banner even when the banner is hidden.
+		return self.layout().indexOf(self.banner) > 0
+
+	def UpdateOuterMargins(self):
+		edge = self.theme.margin if self.theme else 0
+		self.layout().setContentsMargins(0, 0 if self.HasCustomTitleBar() else edge, 0, edge)
+
 	def Refresh(self):
 		dialog = self.parentWidget()
 		config = self.config
@@ -231,34 +242,70 @@ class DialogView(QtWidgets.QWidget):
 			if current: current.removeItem(self.detailsLayout)
 			target.insertLayout(1 if target is self.contentLayout else -1, self.detailsLayout)
 
-		self.heading.setFont(HeadingFont(self.font()))
+		theme = DialogStyle(self)
+		if theme != self.theme:
+			self.theme = theme
+			# The painted link and its arrow share the expander's cursor.
+			if theme: self.expander.setCursor(QtCore.Qt.PointingHandCursor)
+			else: self.expander.unsetCursor()
+			self.mainArea.setAutoFillBackground(not theme)
+			self.UpdateOuterMargins()
+			# Give the footer and buttons one shared inset, even when stacked.
+			side = theme.margin if theme else 0
+			self.bottomLayout.setContentsMargins(side, 0, side, 0)
+			self.bottomLayout.setSpacing(side)
+			self.contentLayout.setSpacing(theme.gap if theme else 0)
+			if config.inlineExpander and not config.contentOrder:
+				# Keep the commands in place when details open underneath them.
+				self.optionsLayout.removeItem(self.inlineLayout)
+				self.optionsLayout.insertLayout(-1 if theme else 1, self.inlineLayout)
+			self.banner.layout().setAlignment(self.lblShield, QtCore.Qt.AlignVCenter if theme else QtCore.Qt.AlignTop)
+			inline = theme and self.bottomLayout.direction() == QtWidgets.QBoxLayout.RightToLeft
+			self.bottomLayout.setAlignment(self.actionArea, QtCore.Qt.AlignVCenter if inline else QtCore.Qt.Alignment())
+			if theme:
+				for layout in (self.links, self.progressLayout, self.choices, self.inlineLayout, self.actionArea.layout()):
+					layout.setContentsMargins(0, 0, 0, 0)
+			else:
+				if self.footer:
+					self.footer.setFont(QtGui.QFont())
+					self.footer.setPalette(QtGui.QPalette())
+				if isinstance(self.details, TextBlock):
+					self.details.SetDocumentMargin(0)
+					self.details.setFont(QtGui.QFont())
+		self.heading.setFont(theme.font(self.font(), "heading") if theme else HeadingFont(self.font()))
 		self.expander.setIcon(resolveIcon(dialog, config.expanderIcon))
 		symbol = bannerSymbol(config.icon)
 		banner = symbol is not None
-		if banner:
-			self.banner.symbol = symbol
+		order = config.contentOrder
+		heading_first = not order or (order[0] == "heading" and "icon" not in order)
+		header = banner or bool(config.fullWidthContent and self.heading.rawText and heading_first)
+		self.banner.symbol = symbol
+		if header:
 			self.banner.update()
 			self.lblIcon.hide()
 			if self.heading.parentWidget() != self.banner:
 				self.banner.layout().addWidget(self.heading, 1, QtCore.Qt.AlignVCenter)
 		elif self.heading.parentWidget() == self.banner:
 			self.instructionsLayout.insertWidget(0, self.heading)
-		self.banner.setVisible(banner)
+		self.banner.setVisible(header)
 		style = dialog.style()
 		style_name = style.objectName()
 		vista = style_name == "windowsvista"
 		windows_style = vista or style_name == "windows11"
 		palette = dialog.palette()
 		light = palette.window().color().lightness() > 128
+		main_icon = self.lblShield if header else self.lblIcon
 		for label, icon, icon_size in (
-			(self.lblShield if banner else self.lblIcon, config.icon, QtWidgets.QStyle.PM_MessageBoxIconSize),
+			(main_icon, config.icon, QtWidgets.QStyle.PM_MessageBoxIconSize),
 			(self.lblFooterIcon, config.footerIcon, QtWidgets.QStyle.PM_SmallIconSize),
 		):
 			image = resolveIcon(dialog, icon)
 			if image.isNull():
 				label.hide()
 				continue
-			if sys.platform == "darwin" and label is self.lblShield:
+			if theme:
+				size = theme.smallIcon if label is self.lblFooterIcon else theme.icon
+			elif sys.platform == "darwin" and label is self.lblShield:
 				size = 2 * self.fontMetrics().height()
 			elif windows_style:
 				size = round(self.logicalDpiY() / (6 if label is self.lblFooterIcon else 3))
@@ -274,6 +321,8 @@ class DialogView(QtWidgets.QWidget):
 		if vista and palette.window().color().name() in ("#f3f3f3", "#efefef"):
 			palette.setColor(QtGui.QPalette.Window, QtGui.QColor("#f0f0f0"))
 		Color(self.mainArea, QtGui.QPalette.Window, palette.base())
+		self.banner.setAutoFillBackground(header and not banner and not theme)
+		if self.banner.autoFillBackground(): Color(self.banner, QtGui.QPalette.Window, palette.base())
 		base = palette.base().color().lightness()
 		hue, saturation, background, alpha = palette.window().color().getHsl()
 		if abs(background - base) < 15:
@@ -283,6 +332,11 @@ class DialogView(QtWidgets.QWidget):
 			# Fusion fills unselected indicators and input fields with Base.
 			palette.setColor(QtGui.QPalette.Base, palette.window().color().lighter(150))
 		self.setPalette(palette)
+		# Mouse selection leaves focus on the button. The inactive highlight can match the footer.
+		if palette.brush(QtGui.QPalette.Inactive, QtGui.QPalette.Highlight) == palette.window():
+			for role in (QtGui.QPalette.Highlight, QtGui.QPalette.HighlightedText):
+				palette.setBrush(QtGui.QPalette.Inactive, role, palette.brush(QtGui.QPalette.Active, role))
+		self.footerArea.setPalette(palette)
 		stroke = palette.mid().color()
 		if vista and light and not palette.isBrushSet(QtGui.QPalette.Active, QtGui.QPalette.Mid):
 			stroke = QtGui.QColor("#dfdfdf")
@@ -296,21 +350,30 @@ class DialogView(QtWidgets.QWidget):
 		unit = self.fontMetrics().height()
 		pad = self.PADDING = Metric(unit, 10, 13, 15, 20) if vista else unit
 		half = self.HALF_GAP = round(unit * 5 / 16)
-		for widget in (self.mainArea, self.banner): widget.layout().setSpacing(pad)
-		vertical = unit // 2 if banner and self.lblShield.isHidden() else half
-		self.banner.layout().setContentsMargins(pad, vertical, pad, vertical)
+		side = theme.margin + theme.padding if theme else pad
+		if main_icon.isHidden(): side += half
+		self.CONTENT_SIDE = side
+		self.mainArea.layout().setSpacing(pad)
+		self.banner.layout().setSpacing(theme.headingGap if theme else pad)
 		self.heading.setViewportMargins(0, int(banner and vista and unit == 20), 0, 0)
 		self.instructionsLayout.setSpacing(Metric(unit, 15, 18, 23, 30) if vista else 2 * half)
-		if config.contentOrder: self.optionsLayout.setSpacing(2 * half)
+		self.optionsLayout.setSpacing(theme.gap if theme else (2 * half if config.contentOrder else 0))
+		# Qt can give labels zero width when the preferred column and field cannot fit together.
+		wrap = QtWidgets.QFormLayout.WrapLongRows if theme and config.twoColumn else QtWidgets.QFormLayout.DontWrapRows
+		spacing = theme.fieldGap if theme else (unit // 2 if style_name == "macos" else half)
 		for form in self.LAYOUTS.values():
 			if isinstance(form, QtWidgets.QFormLayout):
-				form.setVerticalSpacing(unit // 2 if style_name == "macos" else half)
+				form.setRowWrapPolicy(wrap)
+				form.setVerticalSpacing(spacing)
 				form.setHorizontalSpacing(unit)
-		self.links.setSpacing(0 if vista else half)
+		self.links.setSpacing(theme.linkGap if theme else 0 if vista else half)
 		self.footerRow.setSpacing(round(unit * .44))
-		side = style.pixelMetric(QtWidgets.QStyle.PM_LayoutRightMargin, None, self.window())
-		bottom = style.pixelMetric(QtWidgets.QStyle.PM_LayoutBottomMargin, None, self.window())
-		self.actionArea.layout().setContentsMargins(side, Metric(unit, 8, 10, 13, 17), side, bottom)
+		if not theme:
+			vertical = unit // 2 if banner and self.lblShield.isHidden() else half
+			self.banner.layout().setContentsMargins(side, vertical, side, vertical)
+			side = style.pixelMetric(QtWidgets.QStyle.PM_LayoutRightMargin, None, self.window())
+			bottom = style.pixelMetric(QtWidgets.QStyle.PM_LayoutBottomMargin, None, self.window())
+			self.actionArea.layout().setContentsMargins(side, Metric(unit, 8, 10, 13, 17), side, bottom)
 		if self.ready: self.UpdateSections()
 
 	@QtCore.Slot()
@@ -326,6 +389,7 @@ class DialogView(QtWidgets.QWidget):
 			if visible: layout.setContentsMargins(left, top, right, bottom)
 			else: layout.setContentsMargins(0, 0, 0, 0)
 
+		theme = self.theme
 		banner = not self.banner.isHidden()
 		heading = not banner and bool(self.heading.rawText)
 		text = bool(self.text.rawText)
@@ -335,7 +399,7 @@ class DialogView(QtWidgets.QWidget):
 		text_gap = half if text and not config.contentOrder else 0
 		top = text_gap if banner else int(vista and unit == 20 and heading)
 		lift = unit // 8 if banner and text_gap else 0
-		self.instructionsLayout.setContentsMargins(0, top - lift, 0, text_gap + lift)
+		margins(self.instructionsLayout, 0, top - lift, 0, text_gap + lift, not theme)
 
 		expand = bool(config.expandedWidget or config.expandedInformation)
 		inline = expand and config.inlineExpander
@@ -343,9 +407,26 @@ class DialogView(QtWidgets.QWidget):
 		footer_details = details and config.expandInFooter
 		self.expander.setVisible(expand)
 		collapsing = self.details is not None and not self.details.isHidden() and not details
-		if self.details: self.details.setVisible(details)
+		# Fit the window with the text still hidden. In the collapsed space QTextBrowser
+		# scrolls to reveal the cursor on first show and keeps that offset after resizing.
+		opening = details and isinstance(self.details, TextBlock) and self.details.isHidden() and self.isVisible()
+		if opening:
+			policy = self.details.sizePolicy()
+			policy.setRetainSizeWhenHidden(True)
+			self.details.setSizePolicy(policy)
+			# The hidden widget now contributes its height and the gap above it.
+			self.detailsLayout.invalidate()
+			self.detailsLayout.parent().invalidate()
+		elif self.details: self.details.setVisible(details)
 		gap = round(unit * 9 / 16)
-		if config.expandInFooter: margins(self.detailsLayout, pad, gap, pad, gap, details)
+		if theme:
+			if footer_details: margins(self.detailsLayout, theme.margin, theme.gap, theme.margin, 0)
+			else: margins(self.detailsLayout, 0, theme.detailGap, 0, 0, inline and details)
+			if isinstance(self.details, TextBlock):
+				self.details.SetDocumentMargin(theme.detailMargin)
+				# Inline details belong to the body and inherit its text size from the style.
+				if not inline: self.details.setFont(theme.font(self.font(), "secondary"))
+		elif config.expandInFooter: margins(self.detailsLayout, pad, gap, pad, gap, details)
 		elif inline or config.contentOrder: margins(self.detailsLayout, 0, half if inline else 0, 0, 0, details)
 		else: margins(self.detailsLayout, 0, pad - text_gap if instructions else 0, 0, text_gap, details)
 
@@ -359,12 +440,12 @@ class DialogView(QtWidgets.QWidget):
 		self.CHECK_HEIGHT = height - height % 2
 		self.verification.setMinimumHeight(self.CHECK_HEIGHT)
 		self.leftLayout.setSpacing(0 if buttons else round(unit * .375))
-		margins(self.checkLayout, Metric(unit, 9, 11, 13, 17), 0, 0, 0, check)
+		margins(self.checkLayout, Metric(unit, 9, 11, 13, 17), 0, 0, 0, check and not theme)
 
 		footer = bool(config.footerText) or not self.lblFooterIcon.isHidden()
 		if self.footer: self.footer.setVisible(bool(config.footerText))
 		self.footerArea.setVisible(footer)
-		margins(self.footerRow, pad + unit // 8, gap, pad, gap, footer)
+		margins(self.footerRow, pad + unit // 8, gap, pad, gap, footer and not theme)
 
 		progress = not self.bar.isHidden()
 		hasOptions = self.HAS_SPACE or not self.optionsLayout.isEmpty()
@@ -374,27 +455,40 @@ class DialogView(QtWidgets.QWidget):
 		bottom = actions or footer or footer_details
 		self.scrollOptions.setVisible(hasOptions)
 		self.mainArea.setVisible(main or not (banner or bottom))
-		start = 2 * pad + self.lblShield.sizeHint().width() if banner and not self.lblShield.isHidden() else pad
-		extra = half if (progress and not hasOptions) or (links and not bottom) else 0
-		margins(self.mainArea.layout(), start, pad, pad, pad + extra)
+		self.lineActions.setVisible(not theme and actions and (main or banner))
+		self.INLINE_FOOTER = config.inlineFooter if config.inlineFooter is not None else getattr(theme, "inlineFooter", False)
+		separator = config.footerSeparator if config.footerSeparator is not None else getattr(theme, "footerSeparator", True)
+		self.SHOW_FOOTER_LINE = separator and (footer or footer_details) and (main or banner or actions)
+		self.lineDetails.setVisible(separator and footer_details and footer)
+		self.footerLayout.setContentsMargins(0, theme.gap if theme and (main or banner) and bottom else 0, 0, 0)
+		side = self.CONTENT_SIDE
+		if theme:
+			pad = theme.padding
+			colored = self.banner.symbol is not None
+			top = theme.bannerPadding if colored else pad
+			self.banner.layout().setContentsMargins(side, top, side, top if colored or not main else 0)
+			self.mainArea.layout().setContentsMargins(side, theme.gap if banner else pad, side, pad)
+			if self.footer:
+				self.footer.setFont(theme.font(self.font(), "secondary"))
+				Color(self.footer, QtGui.QPalette.Text, theme.secondary(self.palette()))
+		else:
+			start = 2 * pad + self.lblShield.sizeHint().width() if self.banner.symbol is not None and not self.lblShield.isHidden() else side
+			extra = half if (progress and not hasOptions) or (links and not bottom) else 0
+			margins(self.mainArea.layout(), start, pad, side, pad + extra)
 
-		link_gap = 0
-		if not config.contentOrder:
-			choices = not self.choices.isEmpty()
-			gap = 2 * pad if vista and choices and links and not details else pad
-			margins(self.progressLayout, 0, gap, 0, 0, progress and instructions)
-			lift = 2 if unit == 16 else 1
-			side = Metric(unit, 8, 11, 12, 15) if vista else 0
-			margins(self.choices, side, pad - lift, side, half + lift, choices)
-			margins(self.inlineLayout, 0, half, 0, half, inline)
-			if inline: link_gap = half
-			elif choices or progress: link_gap = pad
-			elif body: link_gap = 2 * half - text_gap
-		margins(self.links, 0, link_gap, extra, 0, links)
-
-		self.lineActions.setVisible(actions and (main or banner))
-		self.SHOW_FOOTER_LINE = config.footerSeparator and (footer or footer_details) and (main or banner or actions)
-		self.lineDetails.setVisible(config.footerSeparator and footer_details and footer)
+			link_gap = 0
+			if not config.contentOrder:
+				choices = not self.choices.isEmpty()
+				gap = 2 * pad if vista and choices and links and not details else pad
+				margins(self.progressLayout, 0, gap, 0, 0, progress and instructions)
+				lift = 2 if unit == 16 else 1
+				side = Metric(unit, 8, 11, 12, 15) if vista else 0
+				margins(self.choices, side, pad - lift, side, half + lift, choices)
+				margins(self.inlineLayout, 0, half, 0, half, inline)
+				if inline: link_gap = half
+				elif choices or progress: link_gap = pad
+				elif body: link_gap = 2 * half - text_gap
+			margins(self.links, 0, link_gap, extra, 0, links)
 		self.LayoutFooter()
 		previous = None
 		for layout in (self.banner.layout(), self.contentLayout, self.optionsLayout, self.leftLayout,
@@ -409,21 +503,37 @@ class DialogView(QtWidgets.QWidget):
 			self.LayoutActions()
 			self.footerArea.layout().activate()
 			self.FitContent(not collapsing)
+			if opening:
+				self.details.show()
+				policy.setRetainSizeWhenHidden(False)
+				self.details.setSizePolicy(policy)
+
+	def paintEvent(self, event):
+		if not self.theme: return super().paintEvent(event)
+		card = QtCore.QRect()
+		for section in (self.banner, self.mainArea):
+			if not section.isHidden(): card = card.united(section.geometry())
+		if not card.isEmpty(): card.adjust(self.theme.margin, 0, -self.theme.margin, 0)
+		with QtGui.QPainter(self) as painter:
+			self.theme.drawBackground(painter, self.rect(), card, self.palette())
 
 	def event(self, event):
+		if self.theme and event.type() == QtCore.QEvent.LayoutRequest: self.UpdateOuterMargins()
 		handled = super().event(event)
 		if event.type() in (QtCore.QEvent.Show, QtCore.QEvent.Resize, QtCore.QEvent.LayoutRequest) and self.isVisible():
 			self.LayoutActions()
-			if self.config.inlineFooter: self.LayoutFooter()
+			if self.INLINE_FOOTER: self.LayoutFooter()
 		return handled
 
 	def InlineFooterWidth(self):
-		if (not self.config.inlineFooter or self.footerArea.isHidden()
-			or self.buttonArea.isHidden() or not self.leftLayout.isEmpty()):
+		if not self.INLINE_FOOTER or self.footerArea.isHidden() or self.buttonArea.isHidden() or not self.leftLayout.isEmpty():
 			return 0
 		text = self.footer.sizeHint() if self.footer and not self.footer.isHidden() else QtCore.QSize(0, 0)
-		if text.height() > self.box.sizeHint().height(): return 0
-		return self.actionArea.sizeHint().width() + self.footerRow.sizeHint().width() + text.width()
+		width = self.actionArea.sizeHint().width() + self.footerRow.sizeHint().width()
+		if self.theme:
+			# A themed note can wrap beside the buttons.
+			return width + min(text.width(), self.theme.footerWidth) + 3 * self.theme.margin
+		return width + text.width() if text.height() <= self.box.sizeHint().height() else 0
 
 	def LayoutFooter(self):
 		inline = 0 < self.InlineFooterWidth() <= self.width()
@@ -431,15 +541,19 @@ class DialogView(QtWidgets.QWidget):
 		if self.bottomLayout.direction() != direction:
 			self.bottomLayout.setDirection(direction)
 			self.bottomLayout.setStretchFactor(self.footerArea, int(inline))
-			self.bottomLayout.setAlignment(self.footerArea, QtCore.Qt.AlignVCenter if inline else QtCore.Qt.Alignment())
+			alignment = QtCore.Qt.AlignVCenter if inline else QtCore.Qt.Alignment()
+			self.bottomLayout.setAlignment(self.footerArea, alignment)
+			if self.theme: self.bottomLayout.setAlignment(self.actionArea, alignment)
 		self.lineFooter.setVisible(self.SHOW_FOOTER_LINE and not inline)
 
 	def LayoutActions(self):
 		row = self.actionArea.layout()
 		room = self.rect().marginsRemoved(row.contentsMargins())
+		room = room.marginsRemoved(self.bottomLayout.contentsMargins())
 		if not self.verification.isHidden():
 			width = room.marginsRemoved(self.checkLayout.contentsMargins()).width()
-			self.verification.Wrap(width, self.CHECK_HEIGHT)
+			reserved = self.box.sizeHint().width() + self.theme.fieldGap if self.theme and self.CHECK_HEIGHT else 0
+			self.verification.Wrap(width, self.CHECK_HEIGHT, reserved)
 		row.activate()
 		stacked = self.leftLayout.minimumSize().width() + self.buttonArea.minimumSizeHint().width() > room.width()
 		direction = QtWidgets.QBoxLayout.TopToBottom if stacked else QtWidgets.QBoxLayout.LeftToRight
@@ -447,7 +561,8 @@ class DialogView(QtWidgets.QWidget):
 			row.setDirection(direction)
 			row.setSpacing(self.fontMetrics().height() // 3 if stacked else 0)
 			row.setAlignment(self.buttonArea, QtCore.Qt.AlignTop | QtCore.Qt.AlignTrailing if stacked else QtCore.Qt.AlignTop)
-		height = row.totalHeightForWidth(self.width()) if stacked or self.config.resizable else 0
+		width = room.width() if self.theme else self.width()
+		height = row.totalHeightForWidth(width) if stacked or self.config.resizable else 0
 		self.actionArea.setMinimumHeight(max(0, height))
 
 	def ContentWidth(self, softLimit):
@@ -471,6 +586,10 @@ class DialogView(QtWidgets.QWidget):
 		unit = self.fontMetrics().height()
 		if self.config.dialogUnits: return self.config.dialogUnits * unit // 8
 		factor = self.config.widthFactor
+		if self.theme:
+			base = self.theme.preferredWidth(bool(self.commandLinks), bool(self.config.fields),
+				self.details is not None, self.heading.sizeHint().width())
+			return max(self.actionArea.sizeHint().width() + 2 * self.theme.margin, round(base * factor))
 		if self.style().objectName() != "windowsvista":
 			base = unit * (29 if self.commandLinks else 24)
 			return max(self.actionArea.sizeHint().width() + unit, round(base * factor))
@@ -490,7 +609,7 @@ class DialogView(QtWidgets.QWidget):
 
 		base = round(Metric(unit, 490, 618, 740, 973) * factor)
 		if not banner and not self.heading.isHidden():
-			available = base - round(unit * (1.25 if self.lblIcon.isHidden() else 3.875))
+			available = base - (2 * self.CONTENT_SIDE if self.lblIcon.isHidden() else round(unit * 3.875))
 			extra = max(0, self.heading.heightForWidth(available) - self.heading.fontMetrics().height())
 			base = ceil(sqrt(base ** 2 + extra * unit * (37.2 if unit == 24 else 36.2)))
 		return max(natural, base)

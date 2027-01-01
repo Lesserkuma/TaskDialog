@@ -1,6 +1,7 @@
 from PySide6 import QtCore, QtWidgets, QtGui
 
 from ..icons import TaskDialogSvg, svgIcon
+from .style import DialogStyle
 
 class Expander(QtWidgets.QAbstractButton):
 	def __init__(self, expand, collapse, expanded):
@@ -17,10 +18,16 @@ class Expander(QtWidgets.QAbstractButton):
 
 	def sizeHint(self):
 		metrics = self.fontMetrics()
+		theme = DialogStyle(self)
+		if theme: return theme.expanderSize(metrics, self.text())
 		return QtCore.QSize(metrics.size(QtCore.Qt.TextShowMnemonic, self.text()).width() + round(metrics.height() * 1.7),
 			round(metrics.height() * 1.3125))
 
 	def paintEvent(self, event):
+		theme = DialogStyle(self)
+		if theme:
+			with QtWidgets.QStylePainter(self) as painter: theme.drawExpander(painter, self)
+			return
 		unit = self.fontMetrics().height()
 		size = round(unit * 1.25)
 		gap = round(unit * 1.7) - int(unit == 20)

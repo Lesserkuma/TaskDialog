@@ -9,7 +9,46 @@ ValueMode = Literal["text", "index", "data"]
 
 @dataclass(eq=False)
 class TaskDialogField:
-	"""An input widget or a factory that creates a fresh widget for each dialog."""
+	"""An input widget or a factory that creates a fresh widget for each dialog.
+
+	The dialog takes ownership of the widget. Use a widget class or factory to
+	create a fresh widget each time you reuse the configuration.
+
+	Required fields
+	---------------
+
+	Except for ``QTableWidget``, a required widget must expose a readable Qt
+	user property. Otherwise the dialog raises ``ValueError`` when adding the field.
+	Validation skips disabled and explicitly hidden fields.
+
+	.. list-table::
+	   :header-rows: 1
+
+	   * - Widget
+	     - What counts as valid input
+	   * - ``QLineEdit``
+	     - Text contains a non-whitespace character and passes the input mask and validator, if present.
+	   * - ``QTextEdit``, ``QPlainTextEdit``
+	     - The plain text contains a non-whitespace character.
+	   * - ``QComboBox``
+	     - In ``text`` mode, the displayed text contains a non-whitespace character. In ``index`` and ``data`` modes, a valid selection is enough even if its data is ``None``. Edited text must match the selected item in these two modes. In every mode, an editable combo box must also pass its editor's input checks.
+	   * - ``QSpinBox``, ``QDoubleSpinBox``
+	     - The editor accepts the input. Zero is valid when in range.
+	   * - ``QCheckBox``, ``QRadioButton``
+	     - The button is checked.
+	   * - ``QListWidget``
+	     - At least one item is selected.
+	   * - ``QTableWidget``
+	     - At least one item in a visible row and column contains non-whitespace text.
+	   * - Other widgets
+	     - Strings must contain non-whitespace text, lists must be nonempty and booleans must be true. Other values must differ from ``None``. Spin box editors must also accept the input.
+
+	Invalid fields block buttons and command links with no role or with
+	``AcceptRole``, ``YesRole`` or ``ApplyRole``. Cancel actions remain available
+	unless separately disabled or hidden. Call ``dialog.refreshValidation()``
+	after adding, replacing or removing a validator, or after changing a
+	custom user property that has no notification signal.
+	"""
 
 	#: A configured widget, a widget class or a function that creates a widget without arguments.
 	widget: QtWidgets.QWidget | Callable[[], QtWidgets.QWidget]
@@ -25,6 +64,7 @@ class TaskDialogField:
 	#: Format of the separate field label, independent of the dialog’s textFormat.
 	labelFormat: QtCore.Qt.TextFormat = QtCore.Qt.PlainText
 	#: For a combo box, return the displayed text ("text"), selected index ("index") or associated value ("data").
+	#: Without a matching selection, index returns -1 and data returns None. Other widgets accept only "text".
 	valueMode: ValueMode = "text"
 
 FieldRef = ControlId | TaskDialogField

@@ -46,7 +46,10 @@ ImageSource = TaskDialogSvg | str | Path | QtGui.QIcon | QtGui.QPixmap
 
 @dataclass(frozen=True)
 class TaskDialogIcon:
-	"""Light and dark image variants with an optional banner."""
+	"""Light and dark image variants with an optional banner.
+
+	Each image source can be a TaskDialogSvg, a file path, a QIcon or a QPixmap.
+	"""
 
 	#: Image for a light background.
 	light: ImageSource | None = None

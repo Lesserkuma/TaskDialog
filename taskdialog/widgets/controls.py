@@ -6,14 +6,14 @@ from ..icons import BANNERS, TaskDialogStandardIcon
 from .style import Metric
 
 class Banner(QtWidgets.QFrame):
-	symbol: TaskDialogStandardIcon
+	symbol: TaskDialogStandardIcon | None
 
 	def __init__(self, heading):
 		super().__init__(objectName="banner")
 		self.heading = heading
 
 	def paintEvent(self, event):
-		if self.testAttribute(QtCore.Qt.WA_StyledBackground): return
+		if self.symbol is None or self.testAttribute(QtCore.Qt.WA_StyledBackground): return
 		_, start, end = BANNERS[self.symbol]
 		width = self.width()
 		gradient = QtGui.QLinearGradient(width, 0, 0, 0) if self.isRightToLeft() else QtGui.QLinearGradient(0, 0, width, 0)
@@ -24,7 +24,9 @@ class Banner(QtWidgets.QFrame):
 		gradient.setColorAt(0, QtGui.QColor(*start))
 		gradient.setColorAt(1, QtGui.QColor(*end))
 		with QtGui.QPainter(self) as painter:
-			painter.fillRect(self.rect(), gradient)
+			view = self.parentWidget()
+			if view.theme: view.theme.drawBanner(painter, self.rect(), gradient, view.mainArea.isHidden())
+			else: painter.fillRect(self.rect(), gradient)
 
 class Choice(QtWidgets.QRadioButton):
 	option: TaskDialogRadioButton
@@ -38,8 +40,25 @@ class Choice(QtWidgets.QRadioButton):
 
 class Verification(QtWidgets.QCheckBox):
 	WRAPPED_TEXT = None
+	AUTO_BREAK = ("", "")
 
-	def Wrap(self, width, minimum):
+	def Wrap(self, width, minimum, reserved):
+		text, wrapped = self.AUTO_BREAK
+		if self.text() != wrapped: text = self.text()
+		label = text
+		if reserved and "\n" not in text:
+			def measure(label): return self.fontMetrics().size(QtCore.Qt.TextShowMnemonic, label).width()
+			padding = self.sizeHint().width() - measure(self.text())
+			limit = width - reserved - padding
+			if 0 < limit < measure(text):
+				breaks = QtCore.QTextBoundaryFinder(QtCore.QTextBoundaryFinder.Line, text)
+				while 0 < (pos := breaks.toNextBoundary()) < len(text):
+					candidate = text[:pos].rstrip() + "\n" + text[pos:]
+					length = measure(candidate)
+					if length <= limit: label, limit = candidate, length
+		self.AUTO_BREAK = text, label
+		if label != self.text(): self.setText(label)
+
 		self.WRAPPED_TEXT = None
 		if 0 < width < self.sizeHint().width():
 			doc = QtGui.QTextDocument(defaultFont=self.font(), documentMargin=0)

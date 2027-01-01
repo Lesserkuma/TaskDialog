@@ -1,7 +1,18 @@
-from PySide6 import QtCore, QtGui
+from PySide6 import QtCore, QtGui, QtWidgets
 
 STYLE_EVENTS = (QtCore.QEvent.StyleChange, QtCore.QEvent.PaletteChange, QtCore.QEvent.LayoutDirectionChange,
 	QtCore.QEvent.DevicePixelRatioChange, QtCore.QEvent.FontChange)
+
+def DialogStyle(widget):
+	# A QStyle can supply the dialog-specific parts that have no Qt control element.
+	# Look it up on demand: QApplication can replace and delete the style at runtime.
+	style = widget.style()
+	if style.inherits("QStyleSheetStyle"):
+		# A local style sheet delegates to the application style. An application
+		# style sheet owns the underlying style as a child.
+		style = QtWidgets.QApplication.style()
+		if style.inherits("QStyleSheetStyle"): style = style.findChild(QtWidgets.QStyle)
+	return getattr(style, "taskDialogStyle", None)
 
 def Metric(unit, x1, x125, x150, x2):
 	"""Windows rounds each control separately at the four common font heights."""

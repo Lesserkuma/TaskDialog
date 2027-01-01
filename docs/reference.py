@@ -1,41 +1,37 @@
 import re
 from dataclasses import MISSING, fields, is_dataclass
 from enum import Enum
-from inspect import Parameter, isfunction, signature
 from html import escape
+from inspect import Parameter, getdoc, isroutine, signature
 from types import EllipsisType
+from typing import get_args
 
 from PySide6.QtCore import Signal
 from sphinx.pycode import ModuleAnalyzer
+from sphinx.util.inspect import stringify_signature
 from sphinx.util.typing import stringify_annotation
 
-import taskdialog
-from taskdialog import TaskDialog, TaskDialogConfig
-from taskdialog.icons import Icon, IconOverrides, ImageSource
+from taskdialog import TaskDialog, TaskDialogConfig, TaskDialogSvg
 from taskdialog.config import ContentItem
+from taskdialog.icons import Icon, IconOverrides, ImageSource
 from taskdialog.window import DialogWindow
-
-PARAMETERS = ["Parameter", "Type", "Default", "Description"]
 
 
 def code(value):
 	return f"``{value}``"
 
 
-def type_name(annotation):
-	if annotation in (Icon, Icon | EllipsisType): return "Icon"
-	if annotation == list[ContentItem]: return "list[ContentItem]"
-	if annotation == ImageSource | None: return "ImageSource or None"
-	if annotation == IconOverrides | None: return "IconOverrides or None"
+def type_name(annotation, *, expand_aliases=False):
+	if annotation is Parameter.empty: raise ValueError("Missing API type annotation")
+	if not expand_aliases:
+		if annotation in (Icon, Icon | EllipsisType): return "Icon"
+		if annotation == list[ContentItem]: return "list[ContentItem]"
+		if annotation == ImageSource | None: return "ImageSource or None"
+		if annotation == IconOverrides | None: return "IconOverrides or None"
 	text = stringify_annotation(annotation, mode="smart")
 	text = re.sub(r"~(?:\w+\.)+", "", text).replace("TextFormat", "Qt.TextFormat")
+	text = text.replace("ButtonRole", "QDialogButtonBox.ButtonRole")
 	return text.replace(" | ", " or ").replace(" or EllipsisType", "")
-
-
-def default(value):
-	if value is MISSING or value is Parameter.empty: return "Required"
-	if isinstance(value, Enum): return code(f"{type(value).__qualname__}.{value.name}")
-	return code("..." if value is ... else repr(value))
 
 
 def descriptions(cls):
@@ -44,28 +40,75 @@ def descriptions(cls):
 		if owner == cls.__name__}
 
 
+def method_docs(method):
+	text, *fields = getdoc(method).split("\n:param ")
+	summary, _, intro = text.strip().partition("\n\n")
+	params = {}
+	for field in fields:
+		name, value = field.split(":", 1)
+		params[name] = " ".join(value.split())
+	return " ".join(summary.splitlines()), intro, params
+
+
+def parameter_table(obj, prefix, docs, intro=""):
+	title = obj.__name__ + "() parameters"
+	defaults = {}
+	if is_dataclass(obj):
+		title = "Parameters"
+		defaults = {f.name: f.default_factory() for f in fields(obj) if f.default_factory is not MISSING}
+	rows = []
+	keyword_only = False
+	for name, param in signature(obj).parameters.items():
+		if name == "self": continue
+		text = docs[name]
+		if param.kind == Parameter.KEYWORD_ONLY and not keyword_only:
+			text = "This and all following parameters are keyword-only. " + text
+			keyword_only = True
+		value = defaults.get(name, param.default)
+		if value is Parameter.empty: default = "Required"
+		elif isinstance(value, Enum): default = code(f"{type(value).__qualname__}.{value.name}")
+		else: default = code("..." if value is ... else repr(value))
+		rows.append((prefix + "-" + name, name, [code(type_name(param.annotation)), default, text]))
+	return title, intro, ["Parameter", "Type", "Default", "Description"], rows
+
+
 def dialog_tables():
 	groups = {title: [] for title in ("Creating and showing a dialog", "Buttons and command links",
 		"Radio buttons and fields", "Verification and details", "Progress and timing", "Qt overrides")}
 	signals = []
+	properties = []
 	docs = descriptions(TaskDialog)
-	for name, member in {**vars(DialogWindow), **vars(TaskDialog)}.items():
+	_, intro, constructor = method_docs(TaskDialog.__init__)
+	shared = descriptions(TaskDialogConfig) | constructor
+	parameters = [parameter_table(TaskDialog, "constructor", constructor, intro)]
+	for name, member in (vars(DialogWindow) | vars(TaskDialog)).items():
 		if name.startswith("_"): continue
+		if isinstance(member, property):
+			access = "Read and write" if member.fset else "Read only"
+			properties.append(("property-" + name, name,
+				[code(type_name(signature(member.fget).return_annotation)), access, member.__doc__]))
+			continue
 		if isinstance(member, Signal):
 			args, text = docs[name].split(") ", 1)
 			types = str(member).partition("(")[2].rstrip(")").replace("PyObject", "object").replace("QString", "str")
 			signals.append(("signal-" + name, name + args + ")", [code(types.replace(",", ", ")) if types else "None", text]))
 			continue
-		if not (isfunction(member) or isinstance(member, (classmethod, staticmethod))): continue
 		method = getattr(TaskDialog, name)
+		if not isroutine(method): continue
 		if not method.__doc__: raise ValueError(f"Missing TaskDialog.{name} docstring")
+		summary, intro, overrides = method_docs(method)
 		sig = signature(method)
-		params = [p.replace(annotation=Parameter.empty) for p in sig.parameters.values() if p.name != "self"]
-		label = name + str(sig.replace(parameters=params, return_annotation=Parameter.empty))
+		params = [p for p in sig.parameters.values() if p.name != "self"]
 		if name == "message":
+			parameters.append(parameter_table(method, "message", shared | overrides, intro))
 			required = [p.name for p in params if p.default is Parameter.empty]
 			label = "TaskDialog.message(" + ", ".join(required) + ", ...)"
-		if name == "setContent": label = "setContent(**changes)"
+		elif name == "setContent":
+			parameters.append(parameter_table(method, "method", shared | overrides, intro))
+			label = "setContent(**changes)"
+		else:
+			typed = [p.replace(annotation=type_name(p.annotation)) for p in params]
+			label = name + stringify_signature(sig.replace(parameters=typed), show_return_annotation=False)
 		key = name.lower()
 		if name in ("event", "eventFilter", "sizeHint", "hasHeightForWidth", "closeEvent", "keyPressEvent", "focusNextPrevChild"):
 			group = "Qt overrides"
@@ -74,46 +117,33 @@ def dialog_tables():
 		elif "button" in key or name in ("addCommandLink", "preventClose"): group = "Buttons and command links"
 		elif "progress" in key or "timer" in key: group = "Progress and timing"
 		else: group = "Creating and showing a dialog"
-		groups[group].append(("method-" + name, escape(label), [code(type_name(sig.return_annotation)), method.__doc__]))
+		groups[group].append(("method-" + name, escape(label), [code(type_name(sig.return_annotation)), summary]))
 
 	for title, rows in groups.items():
-		yield title, ["Method", "Returns", "Description"], rows
-	yield "Signals", ["Signal", "Arguments", "Emitted when"], signals
+		yield title, "", ["Method", "Returns", "Description"], rows
+	yield "Properties", "", ["Property", "Type", "Access", "Description"], properties
+	yield "Signals", "", ["Signal", "Arguments", "Emitted when"], signals
 
-	docs = descriptions(TaskDialogConfig)
-	docs.update(parent="Parent widget or None for a standalone dialog.", config="Settings for this dialog.",
-		iconOverrides="Map standard icons to replacement images.", useFallbackIcons="Use bundled SVG icons.",
-		resize="Keep True when changing sections or icons. False reserves the original text size.")
-	for method, prefix in [(TaskDialog, "constructor"), (TaskDialog.message, "message"), (TaskDialog.setContent, "method")]:
-		rows = []
-		for name, param in signature(method).parameters.items():
-			if name == "self": continue
-			text = docs[name]
-			if method == TaskDialog.message:
-				if name == "standardButtons": text = "None gives Yes and No for a question icon and OK otherwise."
-				if name == "defaultButton": text = "Choose the default button for Enter."
-			if method == TaskDialog.setContent and name == "expandedInformation":
-				text = "Replace the details text. Unavailable with a custom expanded widget."
-			rows.append((prefix + "-" + name, name, [code(type_name(param.annotation)), default(param.default), text]))
-		yield method.__name__ + "() parameters", PARAMETERS, rows
+	yield from parameters
+	yield "Icon types", "", ["Name", "Accepted values"], [
+		("type-" + alias, alias, [code(type_name(value, expand_aliases=True))])
+		for alias, value in (("Icon", Icon), ("IconOverrides", IconOverrides), ("ImageSource", ImageSource))
+	]
 
 
-def reference(name):
-	cls = getattr(taskdialog, name)
+def reference(cls):
 	if cls is TaskDialog:
 		yield from dialog_tables()
 	elif is_dataclass(cls):
-		docs = descriptions(cls)
-		prefix = name.removeprefix("TaskDialog").lower().replace("radiobutton", "radio")
-		rows = []
-		for field in fields(cls):
-			value = field.default_factory() if field.default_factory is not MISSING else field.default
-			rows.append((prefix + "-" + field.name, field.name,
-				[code(type_name(field.type)), default(value), docs[field.name]]))
-		yield "Parameters", PARAMETERS, rows
+		prefix = cls.__name__.removeprefix("TaskDialog").lower().replace("radiobutton", "radio")
+		yield parameter_table(cls, prefix, descriptions(cls))
+		if cls is TaskDialogConfig:
+			yield "ContentItem", "", ["Form", "Accepted values"], [
+				(f"content-{i}", "Section" if i == 0 else "Tuple", [code(type_name(item))])
+				for i, item in enumerate(get_args(ContentItem))
+			]
+	elif cls is TaskDialogSvg:
+		yield "Images", "", ["Name", "File"], [(k, k, [code(k + ".svg")]) for k in cls.__members__]
 	elif issubclass(cls, Enum):
 		docs = descriptions(cls)
-		if cls is taskdialog.TaskDialogSvg:
-			yield "Images", ["Name", "File"], [(k, k, [code(k + ".svg")]) for k in cls.__members__]
-		else:
-			yield "Values", ["Name", "Description"], [(k, k, [docs[k]]) for k in cls.__members__]
+		yield "Values", "", ["Name", "Description"], [(k, k, [docs[k]]) for k in cls.__members__]
